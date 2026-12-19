@@ -1,0 +1,44 @@
+[package]
+name = "scripts"
+description = "The repository's scripts, one binary each (src/bin/<name>.rs), built and run by the pinned released blaze: `blaze run -p scripts --bin <name> -- '<json>'` (docs/plan/design/scripts.md)"
+publish = false
+
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+# Every file of src/bin is a script, a binary cargo finds by its name; `selftest` is its test.
+
+[dependencies]
+blaze-cli-spec.workspace = true
+blaze-script.workspace = true
+# `discarded`: the per-crate count of blaze-lint's discarded-error findings.
+blaze-lint.workspace = true
+# The workspace's one SHA-256, with no dependencies: `smoke` names the binary it ran by its hash.
+blaze-sha256.workspace = true
+# FNV-1a's one home: `lint_table`'s digest of its written file, `dups`'s window hashes.
+blaze-hash.workspace = true
+# Hex, its one home: digests named in hex, a git source's commit, `%XX` and `\xNN` escapes.
+blaze-hex.workspace = true
+# `Shown` and text writers (`ambient`, `fmts`, `tobstd`, `toshow`).
+blaze-text.workspace = true
+# Allocator handles and collections (`blaze-own`).
+blaze-own = { workspace = true, features = ["std"] }
+# A plain `fn main`'s one frame (memory from the OS), handed down in place of a heap from nowhere.
+blaze-mem.workspace = true
+blaze-lex.workspace = true
+# `reality`: the paths of the pins in a checkout (pins/README.md).
+blaze-pins.workspace = true
+edition.workspace = true
+# Canonical `.blaze/` checkout and home paths (`smoke`, `bench_wave`, `homes`).
+blaze-paths.workspace = true
+
+[dev-dependencies]
+# Script tests: a test's root allocator (`blaze_own::testing::heap()`, D102).
+blaze-own = { workspace = true, features = ["std", "testing"] }
+
+[lints]
+workspace = true

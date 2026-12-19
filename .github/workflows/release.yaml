@@ -1,0 +1,445 @@
+name: release
+
+# Builds and publishes self-contained v2 `blaze` (`blaze-cli`), `blaze-launcher`, `blaze-fact-shim`,
+# and the pinned v2 toolchain shelf (`crates/blaze-toolchain/PINNED` + source packs) for macOS ARM64
+# and Linux ARM64 using pinned v2 `blaze` (zero cargo, zero rustc).
+# Uploads all release assets + SHA256SUMS + B3SUMS + library archive to Cloudflare R2
+# (`blaze-releases`, served at https://blaze-releases.ix.dev) and GitHub Releases, and updates
+# the `canary` (and optionally `stable`) channel pointers.
+on:
+  push:
+    tags: ["v[0-9]*"]
+  schedule:
+    # Daily bleeding-edge canary build (v0.YYYYMMDD.N, promote_stable=false) so releases never go stale.
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.2, v0.2.1, v1.0, or canary v0.20261202.0)"
+        required: true
+        type: string
+      promote_stable:
+        description: "Also promote this release to the stable channel and Latest"
+        required: false
+        default: true
+        type: boolean
+      bootstrap_stage0:
+        description: "Temporary one-time Stage-0 -> Stage-1 bootstrap hop for Linux & macOS ARM64 (removed after v0.2)"
+        required: false
+        default: false
+        type: boolean
+      blaze_version:
+        description: "Optional blaze release version override (empty uses .github/blaze-cli-version)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BLAZE_CORES: all
+
+jobs:
+  prepare:
+    name: prepare release
+    runs-on: [self-hosted, arm64, ix, ix-cpu-32]
+    timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      promote_stable: ${{ steps.meta.outputs.promote_stable }}
+      bootstrap_stage0: ${{ steps.meta.outputs.bootstrap_stage0 }}
+      blaze_version: ${{ steps.meta.outputs.blaze_version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_STABLE: ${{ inputs.promote_stable }}
+          INPUT_BOOTSTRAP_STAGE0: ${{ inputs.bootstrap_stage0 }}
+          INPUT_BLAZE_VERSION: ${{ inputs.blaze_version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+            PROMOTE="true"
+          elif [ "$EVENT_NAME" = "schedule" ]; then
+            today="$(date -u +%Y%m%d)"
+            TAG=""
+            for n in 0 1 2 3 4 5 6 7 8 9; do
+              cand="v0.${today}.${n}"
+              if ! gh release view "$cand" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                TAG="$cand"
+                break
+              fi
+            done
+            if [ -z "$TAG" ]; then
+              echo "::error::exhausted daily canary tags v0.${today}.0..9" >&2
+              exit 1
+            fi
+            PROMOTE="false"
+          else
+            TAG="$INPUT_TAG"
+            PROMOTE="${INPUT_STABLE:-true}"
+          fi
+          BOOTSTRAP_STAGE0="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${INPUT_BOOTSTRAP_STAGE0:-false}" = "true" ]; then
+            BOOTSTRAP_STAGE0="true"
+          fi
+          BLAZE_VERSION=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${INPUT_BLAZE_VERSION:-}" ]; then
+            BLAZE_VERSION="${INPUT_BLAZE_VERSION#v}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::release tag '$TAG' must match vMAJOR.MINOR[.PATCH] (e.g. v0.2, v0.2.1, v1.0, or canary v0.YYYYMMDD.N)" >&2
+            exit 1
+          fi
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "promote_stable=$PROMOTE" >> "$GITHUB_OUTPUT"
+          echo "bootstrap_stage0=$BOOTSTRAP_STAGE0" >> "$GITHUB_OUTPUT"
+          echo "blaze_version=$BLAZE_VERSION" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/script
+        if: steps.meta.outputs.bootstrap_stage0 != 'true'
+        with:
+          job: release
+          version: ${{ steps.meta.outputs.blaze_version }}
+      - name: Build release scripts via pinned nightly (one-time Stage-0 bootstrap)
+        if: steps.meta.outputs.bootstrap_stage0 == 'true'
+        run: |
+          set -euo pipefail
+          tc="$(tr -d '[:space:]' < pins/toolchain)"
+          rustup toolchain install "$tc" --profile minimal --no-self-update
+          timeout -k 30 900 env RUSTFLAGS="--cfg blaze_stage0_rustc" cargo +"$tc" build --locked --release -p scripts-release --bin library_archive --bin toolchain_cut
+          mkdir -p "$RUNNER_TEMP/blaze-scripts"
+          cp target/release/library_archive target/release/toolchain_cut "$RUNNER_TEMP/blaze-scripts/"
+          chmod 755 "$RUNNER_TEMP/blaze-scripts/library_archive" "$RUNNER_TEMP/blaze-scripts/toolchain_cut"
+          echo "BLAZE_SCRIPTS=$RUNNER_TEMP/blaze-scripts" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v7
+        if: steps.meta.outputs.bootstrap_stage0 == 'true'
+        with:
+          name: release-scripts
+          path: ${{ runner.temp }}/blaze-scripts/library_archive
+          if-no-files-found: error
+      - name: Archive standard library tree
+        run: |
+          set -euo pipefail
+          timeout -k 30 300 "$BLAZE_SCRIPTS/library_archive" "{\"command\": \"archive\", \"out\": \"$RUNNER_TEMP/library\"}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: library
+          path: ${{ runner.temp }}/library/library-*.tar.xz
+          if-no-files-found: error
+      - name: Cut pinned v2 toolchain shelf
+        run: |
+          set -euo pipefail
+          pinned="$(tr -d '[:space:]' < crates/blaze-toolchain/PINNED)"
+          shelf="$RUNNER_TEMP/toolchain-shelf"
+          mkdir -p "$shelf" "$RUNNER_TEMP/crate-cache"
+          sources=""
+          if [ -d "$HOME/.blaze/sources" ]; then
+            sources="$HOME/.blaze/sources"
+          fi
+          timeout -k 30 300 "$BLAZE_SCRIPTS/toolchain_cut" "{\"tree\": \".\", \"targets\": [\"aarch64-apple-darwin\", \"aarch64-unknown-linux-gnu\", \"x86_64-unknown-linux-gnu\", \"wasm64-blaze-wasip1\"], \"registry\": \"$RUNNER_TEMP/crate-cache\", \"sources\": \"$sources\", \"shelf\": \"$shelf\", \"write_pin\": false, \"check\": false, \"macro_side\": true, \"fetch\": true}"
+          if [ ! -f "$shelf/$pinned" ]; then
+            echo "::error::crates/blaze-toolchain/PINNED ($pinned) does not match toolchain_cut output in $shelf" >&2
+            exit 1
+          fi
+          ls -lh "$shelf/$pinned"
+          du -sh "$shelf"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-shelf
+          path: ${{ runner.temp }}/toolchain-shelf
+          if-no-files-found: error
+
+  build:
+    name: ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: [macos-15] }
+          - { target: aarch64-unknown-linux-gnu, os: [self-hosted, arm64, ix, ix-cpu-32] }
+    env:
+      NAME: blaze-v${{ needs.prepare.outputs.version }}-${{ matrix.target }}
+      BLAZE_RELEASE: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: configure swap headroom on 16 GiB hosted runner
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ] && [ ! -f /swapfile-blaze ]; then
+            avail_gb=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+            if [ "${avail_gb:-0}" -ge 24 ]; then
+              sudo fallocate -l 16G /swapfile-blaze
+              sudo chmod 600 /swapfile-blaze
+              sudo mkswap /swapfile-blaze
+              sudo swapon /swapfile-blaze
+              sudo sysctl -w vm.swappiness=10
+              free -h
+            fi
+          fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-shelf
+          path: ${{ runner.temp }}/toolchain-shelf
+      - name: setup prebuilt blaze and restore caches
+        id: blaze-setup
+        uses: ./.github/actions/blaze
+        with:
+          version: ${{ needs.prepare.outputs.blaze_version }}
+          warm-toolchain: ${{ needs.prepare.outputs.bootstrap_stage0 != 'true' && 'true' || 'false' }}
+          cache-store: ${{ runner.environment != 'self-hosted' && needs.prepare.outputs.bootstrap_stage0 != 'true' && 'true' || 'false' }}
+          save-store: ${{ runner.environment != 'self-hosted' && needs.prepare.outputs.bootstrap_stage0 != 'true' && 'true' || 'false' }}
+      - name: Build Stage-0 blaze via pinned nightly (one-time bootstrap hop)
+        if: needs.prepare.outputs.bootstrap_stage0 == 'true'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          set -euo pipefail
+          run_bounded() {
+            local secs=$1; shift
+            if command -v timeout >/dev/null 2>&1; then
+              timeout -k 30 "$secs" "$@"
+            elif command -v gtimeout >/dev/null 2>&1; then
+              gtimeout -k 30 "$secs" "$@"
+            else
+              "$@"
+            fi
+          }
+          tc="$(tr -d '[:space:]' < pins/toolchain)"
+          rustup toolchain install "$tc" --profile minimal --no-self-update
+          run_bounded 3600 env RUSTFLAGS="--cfg blaze_stage0_rustc" cargo +"$tc" build --locked --release --target-dir target/stage0 \
+            -p blaze-cli --bin blaze --bin blaze-fact-shim \
+            -p blaze-launcher --bin blaze-launcher
+          bin="$HOME/.blaze/bin"
+          mkdir -p "$bin" "$HOME/.blaze/toolchain"
+          for name in blaze blaze-fact-shim blaze-launcher; do
+            cp "target/stage0/release/$name" "$bin/$name.stage0"
+            chmod 755 "$bin/$name.stage0"
+            mv -f "$bin/$name.stage0" "$bin/$name"
+          done
+          cp -R "$RUNNER_TEMP/toolchain-shelf/." "$HOME/.blaze/toolchain/"
+          rm -rf target/stage0 "$HOME/.blaze/store" "$HOME/.blaze/v2/store"
+          blaze --version
+          run_bounded 600 blaze warm-toolchain
+      - name: Build release blaze, blaze-launcher, and blaze-fact-shim with blaze
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          set -euo pipefail
+          mkdir -p target/release
+          run_bounded() {
+            local secs=$1; shift
+            if command -v timeout >/dev/null 2>&1; then
+              timeout -k 30 "$secs" "$@"
+            elif command -v gtimeout >/dev/null 2>&1; then
+              gtimeout -k 30 "$secs" "$@"
+            else
+              "$@"
+            fi
+          }
+          if blaze build --help 2>&1 | grep -q -- '--aot-experimental'; then
+            aot_flag="--aot-experimental"
+          else
+            aot_flag="--release"
+          fi
+          # Temporary one-time pure-blaze bootstrap hop: blaze 0.20261202.1 predates #3036 (confined
+          # proc-macros + removal of `[workspace.metadata.blaze.unsafe-scripts]` from Cargo.toml).
+          # Pass the exact pre-#3036 allowlist ONLY when building with 0.20261202.1; remove once
+          # v0.20261203.0 ships.
+          extra_flags=()
+          case "$(blaze --version 2>/dev/null || true)" in
+            "blaze 0.20261202.1 "*|"blaze 0.20261202.1")
+              extra_flags=(
+                --allow-unsafe-script=asn1-rs-derive
+                --allow-unsafe-script=asn1-rs-impl
+                --allow-unsafe-script=blake3
+                --allow-unsafe-script=blaze-cli
+                --allow-unsafe-script=blaze-emit
+                --allow-unsafe-script=displaydoc
+                --allow-unsafe-script=ring
+                --allow-unsafe-script=serde_derive
+                --allow-unsafe-script=thiserror-impl
+              )
+              ;;
+          esac
+          # Always optimize all non-cold/non-noreturn functions in released binaries:
+          # guards both bootstrap builds (with older prebuilt blaze lacking the zero-PGO OptAll
+          # default) and any runner with a partial cached PGO profile.
+          opt_args=()
+          if [ "$aot_flag" = "--aot-experimental" ] && blaze build --help 2>&1 | grep -q -- '--opt-all'; then
+            opt_args=(--opt-all)
+          fi
+          # Stamp crates/blaze-cli/RELEASE so hermetic self-hosted `blaze build` embeds the exact
+          # release version (blaze does not expose ambient host env vars to `option_env!`).
+          printf '%s\n' "$BLAZE_RELEASE" > crates/blaze-cli/RELEASE
+          run_bounded 12000 blaze build "$aot_flag" ${opt_args[@]+"${opt_args[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} -p blaze-cli --bin blaze -o target/release/blaze
+          run_bounded 3600 blaze build "$aot_flag" ${opt_args[@]+"${opt_args[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} -p blaze-launcher --bin blaze-launcher -o target/release/blaze-launcher
+          run_bounded 3600 blaze build "$aot_flag" ${opt_args[@]+"${opt_args[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} -p blaze-cli --bin blaze-fact-shim -o target/release/blaze-fact-shim
+      - name: Archive and checksum
+        run: |
+          set -euo pipefail
+          mkdir -p "$NAME"
+          cp LICENSE-APACHE LICENSE-MIT README.md "$NAME/"
+          cp target/release/blaze "$NAME/blaze-${BLAZE_RELEASE}"
+          ln -s "blaze-${BLAZE_RELEASE}" "$NAME/blaze"
+          cp target/release/blaze-launcher "$NAME/blaze-launcher"
+          cp target/release/blaze-fact-shim "$NAME/blaze-fact-shim"
+          chmod 755 "$NAME/blaze-${BLAZE_RELEASE}" "$NAME/blaze-launcher" "$NAME/blaze-fact-shim"
+          cp -R "$RUNNER_TEMP/toolchain-shelf" "$NAME/toolchain"
+          chmod 644 "$NAME/toolchain/"*
+          pinned="$(tr -d '[:space:]' < crates/blaze-toolchain/PINNED)"
+          [ -f "$NAME/toolchain/$pinned" ] || { echo "::error::bundled toolchain shelf missing pinned manifest $pinned" >&2; exit 1; }
+          ver_line="$("$NAME/blaze" --version)"
+          echo "$ver_line"
+          case "$ver_line" in
+            "blaze ${BLAZE_RELEASE} "*) ;;
+            *) echo "::error::built blaze --version ($ver_line) does not match BLAZE_RELEASE (${BLAZE_RELEASE})" >&2; exit 1 ;;
+          esac
+          "$NAME/blaze" toolchain
+          if ! command -v xz >/dev/null 2>&1; then
+            if command -v brew >/dev/null 2>&1; then
+              brew install xz
+            else
+              sudo apt-get update && sudo apt-get install -y xz-utils
+            fi
+          fi
+          tar cf - "$NAME" | xz -6 -T0 > "$NAME.tar.xz"
+          tar czf "$NAME.tar.gz" "$NAME"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$NAME.tar.xz" > "$NAME.tar.xz.sha256"
+            sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          else
+            shasum -a 256 "$NAME.tar.xz" > "$NAME.tar.xz.sha256"
+            shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          fi
+          ls -lh "$NAME.tar.xz" "$NAME.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            ${{ env.NAME }}.tar.xz*
+            ${{ env.NAME }}.tar.gz*
+          if-no-files-found: error
+      - name: save incremental blaze store
+        if: always() && runner.environment != 'self-hosted' && needs.prepare.outputs.bootstrap_stage0 != 'true' && steps.blaze-setup.outputs.store-cache-hit != 'true' && steps.blaze-setup.outputs.store-cache-key != ''
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.blaze/store
+            ~/.blaze/sources
+            ~/.blaze/proc-macro
+            ~/.blaze/build-script
+            ~/.blaze/native-code-v1
+            ~/.blaze/native-sysroot-v1
+            ~/.blaze/warm-toolchain
+            ~/.blaze/c-cache
+            ~/.blaze/sdk-answers
+          key: ${{ steps.blaze-setup.outputs.store-cache-key }}
+
+  publish:
+    name: publish release and channels
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PROMOTE_STABLE: ${{ needs.prepare.outputs.promote_stable }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/script
+        if: needs.prepare.outputs.bootstrap_stage0 != 'true'
+        with:
+          job: release
+          version: ${{ needs.prepare.outputs.blaze_version }}
+      - uses: actions/download-artifact@v8
+        if: needs.prepare.outputs.bootstrap_stage0 == 'true'
+        with:
+          name: release-scripts
+          path: ${{ runner.temp }}/blaze-scripts
+      - name: Expose bootstrap release scripts
+        if: needs.prepare.outputs.bootstrap_stage0 == 'true'
+        run: |
+          chmod 755 "$RUNNER_TEMP/blaze-scripts/library_archive"
+          echo "BLAZE_SCRIPTS=$RUNNER_TEMP/blaze-scripts" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: blaze-*
+          path: out
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: library
+          path: out
+      - name: Generate SHA256SUMS and B3SUMS
+        run: |
+          set -euo pipefail
+          timeout -k 30 120 "$BLAZE_SCRIPTS/library_archive" '{"command": "sums", "dir": "out"}'
+          cat out/SHA256SUMS
+          cat out/B3SUMS
+      - name: Upload release assets to R2
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          python3 -I .github/scripts/r2.py "{\"kind\": \"release\", \"tag\": \"$TAG\", \"dir\": \"out\", \"run\": true, \"s3\": true}"
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          ASSETS=(out/blaze-*.tar.xz out/blaze-*.tar.xz.sha256 out/blaze-*.tar.gz out/blaze-*.tar.gz.sha256 out/SHA256SUMS out/B3SUMS out/library-*.tar.xz)
+          NOTES="Blaze $TAG — native zero-Wasm proc-macro & hermetic build-script pipeline, Optimizer AArch64 backend (memory, spilling, scalar FP), ThinArc/ThinVec, Rust Lean 4 kernel checker, and blaze-lint jank rules."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${ASSETS[@]}"
+            if [ "$PROMOTE_STABLE" = "true" ]; then
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+            fi
+          else
+            FLAGS=(--title "blaze $TAG" --target "$GITHUB_SHA" --notes "$NOTES")
+            if [ "$PROMOTE_STABLE" = "true" ]; then
+              FLAGS+=(--latest)
+            else
+              FLAGS+=(--prerelease)
+            fi
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${FLAGS[@]}" "${ASSETS[@]}"
+          fi
+      - name: Update stable and canary channel pointers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p channels
+          printf '%s\n' "$VERSION" > channels/canary
+          if [ "$PROMOTE_STABLE" = "true" ]; then
+            printf '%s\n' "$VERSION" > channels/stable
+          else
+            curl -fsSL https://blaze-releases.ix.dev/channels/stable > channels/stable
+          fi
+          gh release upload channels --repo "$GITHUB_REPOSITORY" --clobber channels/stable channels/canary
+      - name: Upload channel pointers to R2
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          python3 -I .github/scripts/r2.py '{"kind": "channels", "dir": "channels", "run": true, "s3": true}'

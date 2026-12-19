@@ -1,0 +1,819 @@
+//! Persisted cross-run `BPG1` PGO profile storage in the CAS store (Rule 86, Rule 30).
+//!
+//! Unifies primary slot-based JIT + persisted PGO execution (`blaze run`, `blaze test`, and
+//! `blaze build --jit`) with opt-in experimental standalone AOT export (`blaze build --aot-experimental`):
+//! - Every JIT run merges its executed function symbols into a content-addressed `BPG1` record
+//!   under `pgo_ptr_key(program_shape)` using exponential decay (`7/8`), keeping both the pointer
+//!   and record rooted under the program's CAS root.
+//! - `blaze build --aot-experimental` loads the persisted `BPG1` record under that same
+//!   checkout-path-free key and hands it to `export_lto::optimize_export_all_par_with_calls` (as
+//!   `ExportLtoOpts::pgo_bytes`).
+
+use core::alloc::Allocator;
+use core::fmt;
+
+use blaze_cas::Key as CasKey;
+use blaze_cas::plain::{Lent, LentError, Namespace};
+use blaze_core::Driver;
+use blaze_hash::ByHash;
+use blaze_ids::ContentId;
+use blaze_keyed::kind::ReservedTag;
+use blaze_lir::body::BodyId;
+use blaze_lir::pgo::{BodyWeight, PgoRecordError, PgoSiteTable};
+use blaze_lir::portable_pgo::{
+    BodyObservation, PgoSourceBucket, PortableBodyKey, PortablePgo, PortablePgoError,
+    ProjectedPortableWeights, SourceBucketWeights, decode_blzpgo, encode_blzpgo, project_weights,
+};
+use blaze_own::fixed::FixedString;
+use blaze_own::{AVec, Alloc, BrandedAlloc, LinearGuard, UnmanagedVec, Vec, with_brand};
+use blaze_text::Writes as _;
+use bstd::Cx;
+use bstd::fs::{Content, Durable, Fs, FsError, FsKind, HomeError, HomeWhy};
+use bstd::mem::{Bytes, Frame};
+use bstd::path::{Path, PathError as BstdPathError};
+
+use crate::store::plain_place::StoreAlloc;
+
+const PGO_PTR_DOMAIN: &str = "blaze-cli pgo profile ptr 3";
+const PGO_REC_DOMAIN: &str = "blaze-cli pgo profile rec 3";
+
+/// Maximum per-run body weight awarded to a cold function whose observed call count stayed below
+/// `TIER_UP_CALL_THRESHOLD`: its `7/8` exponential-decay steady-state fixed point
+/// (`48 / (1/8) = 384`, integer floor `377`) stays strictly below `PGO_OPT_PROMOTE_THRESHOLD = 400`
+/// so cold functions never creep into proactive opt promotion across repeated runs, while hotter
+/// cold functions still rank strictly above colder ones.
+pub(crate) const MAX_COLD_CALL_WEIGHT: u64 = 48;
+
+/// Weight awarded to each function promoted to opt (or crossing `TIER_UP_CALL_THRESHOLD`) during
+/// one JIT run so cross-run PGO prioritizes hot functions for speculative compile and proactive
+/// opt promotion.
+pub(crate) const JIT_HOT_BODY_WEIGHT: u64 = 1000;
+
+/// Minimum decayed `BPG1` body weight eligible for PGO-guided startup JIT warm-up.
+pub(crate) const PGO_WARMUP_MIN_WEIGHT: u64 = 1;
+
+/// Minimum decayed `BPG1` body weight for proactive startup Tier-1 opt promotion without
+/// waiting for `TIER_UP_CALL_THRESHOLD` runtime calls.
+pub(crate) const PGO_OPT_PROMOTE_THRESHOLD: u64 = 400;
+
+/// Converts an observed per-run call count (`calls > 0`) into a bounded `BPG1` body weight:
+/// - `0` -> `0` (not executed; not recorded)
+/// - `1..TIER_UP_CALL_THRESHOLD` -> `min(calls, MAX_COLD_CALL_WEIGHT)` (monotonic real heat,
+///   steady-state `< PGO_OPT_PROMOTE_THRESHOLD`)
+/// - `>= TIER_UP_CALL_THRESHOLD` -> `JIT_HOT_BODY_WEIGHT` (`1000`)
+pub(crate) fn weight_for_calls(calls: u32) -> u64 {
+    if calls == 0 {
+        0
+    } else if calls >= blaze_launch::wire::tier_up::TIER_UP_CALL_THRESHOLD {
+        JIT_HOT_BODY_WEIGHT
+    } else {
+        u64::from(calls).min(MAX_COLD_CALL_WEIGHT)
+    }
+}
+
+/// Cross-run exponential decay (`7/8`, matching `blaze_ladder::run::make_one::export_lto`).
+const PGO_DECAY_NUM: u64 = 7;
+const PGO_DECAY_DEN: u64 = 8;
+
+/// Checkout-path-free CAS pointer key for a program's persisted `BPG1` PGO profile.
+pub(crate) fn pgo_ptr_key(program_shape: ContentId) -> CasKey {
+    let mut h = blaze_ids::Hasher::new(PGO_PTR_DOMAIN);
+    h.id(&program_shape);
+    CasKey(h.finish())
+}
+
+/// Why reading or persisting a `BPG1` or portable `BLZPGO01` PGO profile failed (Rule 3: never silently swallow).
+#[derive(Debug)]
+pub(crate) enum PgoStoreError {
+    Store(LentError),
+    Decode(PgoRecordError),
+    Portable(&'static str),
+    Fs(FsError),
+}
+
+/// Human-readable label for a [`PortablePgoError`] (zero `core::fmt`).
+pub(crate) const fn portable_pgo_error_label(err: PortablePgoError) -> &'static str {
+    match err {
+        PortablePgoError::TooShort => "blzpgo profile is truncated (too short)",
+        PortablePgoError::TooLarge => "blzpgo profile exceeds 256 MiB limit",
+        PortablePgoError::BadMagic => "blzpgo profile has invalid magic (expected BLZPGO01)",
+        PortablePgoError::BadVersion { .. } => "blzpgo profile has unsupported schema version",
+        PortablePgoError::NonZeroReserved => "blzpgo profile has non-zero reserved flags",
+        PortablePgoError::LimitExceeded => "blzpgo profile exceeds entry count cap",
+        PortablePgoError::LengthMismatch => "blzpgo profile length disagrees with section counts",
+        PortablePgoError::BadDigest => "blzpgo profile failed BLAKE3 integrity trailer check",
+        PortablePgoError::InvalidSourceBucket { .. } => "blzpgo profile contains unknown source bucket tag",
+        PortablePgoError::ZeroObservation => "blzpgo profile contains forbidden zero observation",
+        PortablePgoError::UnsortedOrDuplicateEntry => "blzpgo profile entries are unsorted or duplicated",
+        PortablePgoError::AllocFailure => "blzpgo profile allocation failed",
+    }
+}
+
+impl fmt::Display for PgoStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PgoStoreError::Store(why) => write!(f, "persisted PGO profile store error: {why}"),
+            PgoStoreError::Decode(why) => write!(f, "persisted BPG1 PGO record refused: {why}"),
+            PgoStoreError::Portable(label) => f.write_str(label),
+            PgoStoreError::Fs(_) => f.write_str("portable PGO file IO error"),
+        }
+    }
+}
+
+impl core::error::Error for PgoStoreError {}
+
+/// Loads the persisted `BPG1` PGO record bytes (and its record key, for GC rooting) pointed to by
+/// `ptr_key`, returning `Ok(None)` when no profile has been recorded yet or its target expired.
+pub(crate) fn load_pgo<'m, D: Driver>(
+    lent: &'m Lent<D, StoreAlloc>,
+    ptr_key: &CasKey,
+) -> Result<Option<(CasKey, &'m [u8])>, PgoStoreError> {
+    let tag = ReservedTag::Drive.tag();
+    let rec_key = match lent.pointed(tag, ptr_key) {
+        Ok(Some(key)) => key,
+        Ok(None) | Err(LentError::TargetGone { .. }) => return Ok(None),
+        Err(why) => return Err(PgoStoreError::Store(why)),
+    };
+    let Some(held) = lent.get(&rec_key).map_err(PgoStoreError::Store)? else {
+        return Ok(None);
+    };
+    Ok(Some((rec_key, held.bytes)))
+}
+
+/// Sans-IO merge of real observed per-run call counts (`call_counts`: `(symbol, calls)` where
+/// `calls > 0`) and hot/opt-promoted symbols (`JIT_HOT_BODY_WEIGHT`) onto an optional prior
+/// `BPG1` record using `7/8` exponential decay, returning canonical sealed `BPG1` bytes.
+pub(crate) fn merge_jit_call_counts<'a>(
+    existing_bpg1: Option<&[u8]>,
+    call_counts: &[([u8; 32], u32)],
+    hot_symbols: &[[u8; 32]],
+    alloc: Alloc<'a>,
+) -> Result<Vec<u8, Alloc<'a>>, PgoRecordError> {
+    let mut weights: ByHash<[u8; 32], u64, Alloc<'a>> = ByHash::new_in(alloc);
+    for &(sym, calls) in call_counts {
+        let w = weight_for_calls(calls);
+        if w == 0 {
+            continue;
+        }
+        let prev = weights.get(&sym).copied().unwrap_or(0);
+        if w > prev {
+            weights.insert(sym, w);
+        }
+    }
+    for &sym in hot_symbols {
+        weights.insert(sym, JIT_HOT_BODY_WEIGHT);
+    }
+    let mut bodies = Vec::with_capacity_in(weights.len(), alloc);
+    for (&sym, &weight) in weights.iter() {
+        bodies.push(BodyWeight { body: BodyId(sym), weight });
+    }
+    let fresh = PgoSiteTable::new_in(&[], bodies.as_slice(), 1, alloc);
+    let merged = match existing_bpg1 {
+        Some(bytes) => {
+            let prev = PgoSiteTable::decode(bytes, alloc)?;
+            prev.merge_decayed(&fresh, PGO_DECAY_NUM, PGO_DECAY_DEN, alloc)
+        }
+        None => fresh,
+    };
+    Ok(merged.encode(alloc))
+}
+
+/// Decodes `bpg1_bytes` into a deterministically ordered list of `(symbol, weight)` entries
+/// with `weight >= PGO_WARMUP_MIN_WEIGHT`, sorted descending by weight with lexicographic symbol
+/// tie-breaking. Refuses corrupt `BPG1` records (Rule 3).
+pub(crate) fn pgo_body_entries_in<'a>(
+    bpg1_bytes: &[u8],
+    alloc: Alloc<'a>,
+) -> Result<AVec<'a, ([u8; 32], u64)>, PgoRecordError> {
+    let table = PgoSiteTable::decode(bpg1_bytes, alloc)?;
+    let mut entries: AVec<'a, ([u8; 32], u64)> = Vec::new_in(alloc);
+    for entry in table.body_entries() {
+        if entry.weight >= PGO_WARMUP_MIN_WEIGHT {
+            entries.push((entry.body.0, entry.weight));
+        }
+    }
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(entries)
+}
+
+/// Decodes `bpg1_bytes` into an O(1) `symbol -> weight` map in `alloc` for startup PGO-weighted
+/// speculative scheduling and proactive opt promotion (`weight >= PGO_OPT_PROMOTE_THRESHOLD`).
+pub(crate) fn hot_symbols_in<'a>(
+    bpg1_bytes: &[u8],
+    alloc: Alloc<'a>,
+) -> Result<ByHash<[u8; 32], u64, Alloc<'a>>, PgoRecordError> {
+    let entries = pgo_body_entries_in(bpg1_bytes, alloc)?;
+    let mut map: ByHash<[u8; 32], u64, Alloc<'a>> = ByHash::new_in(alloc);
+    for (sym, weight) in entries {
+        map.insert(sym, weight);
+    }
+    Ok(map)
+}
+
+/// Records real observed per-slot call counts (`call_counts`) and hot/opt-promoted symbols
+/// (`JIT_HOT_BODY_WEIGHT`) from a finished JIT run into the program's persisted `BPG1` CAS
+/// profile, returning `Some((ptr_key, rec_key))` so the caller roots both under `keep_program`.
+pub(crate) fn record_jit_pgo_call_counts<D: Driver>(
+    lent: &Lent<D, StoreAlloc>,
+    ptr_key: &CasKey,
+    call_counts: &[([u8; 32], u32)],
+    hot_symbols: &[[u8; 32]],
+    alloc: Alloc<'_>,
+) -> Result<Option<(CasKey, CasKey)>, PgoStoreError> {
+    let any_positive = call_counts.iter().any(|&(_, calls)| calls > 0);
+    if !any_positive && hot_symbols.is_empty() {
+        return Ok(None);
+    }
+    let existing = load_pgo(lent, ptr_key)?.map(|(_, bytes)| bytes);
+    let encoded = merge_jit_call_counts(existing, call_counts, hot_symbols, alloc)
+        .map_err(PgoStoreError::Decode)?;
+    let rec_key = CasKey(ContentId::of(PGO_REC_DOMAIN, encoded.as_slice()));
+    let tag = ReservedTag::Drive.tag();
+    // A failed read of the pointer is the store's error, not "points elsewhere". A pointer whose
+    // target compaction let go is pointed again below, over the record put anew.
+    let current = match lent.pointed(tag, ptr_key) {
+        Ok(current) => current,
+        Err(blaze_cas::plain::LentError::TargetGone { .. }) => None,
+        Err(why) => return Err(PgoStoreError::Store(why)),
+    };
+    if current != Some(rec_key) {
+        lent.put(&rec_key, Namespace::LOCAL, tag, encoded.as_slice()).map_err(PgoStoreError::Store)?;
+        lent.point(tag, ptr_key, &rec_key).map_err(PgoStoreError::Store)?;
+    }
+    Ok(Some((*ptr_key, rec_key)))
+}
+
+/// Portable body key for a JIT symbol digest and target/program CFG shape digest.
+#[inline]
+pub(crate) const fn portable_body_key(
+    symbol: [u8; 32],
+    cfg_shape_digest: [u8; 32],
+) -> PortableBodyKey {
+    PortableBodyKey { item_body_digest: symbol, cfg_shape_digest }
+}
+
+/// Builds a canonical local-run [`PortablePgo`] observation lattice from real JIT call counts and
+/// promoted hot symbols (Rule 11, zero `core::fmt`, zero `as` casts).
+pub(crate) fn build_local_portable_pgo<'id, A: Allocator>(
+    call_counts: &[([u8; 32], u32)],
+    hot_symbols: &[[u8; 32]],
+    cfg_shape_digest: [u8; 32],
+    local_bucket_id: u32,
+    alloc: &BrandedAlloc<'id, A>,
+) -> Result<PortablePgo<'id>, PortablePgoError> {
+    let source = PgoSourceBucket::LocalRun(local_bucket_id);
+    let mut raw = LinearGuard::new(
+        UnmanagedVec::new(),
+        move |v: UnmanagedVec<'id, BodyObservation>| v.free(alloc),
+    );
+    for &(sym, calls) in call_counts {
+        let w = weight_for_calls(calls);
+        if w == 0 {
+            continue;
+        }
+        raw.try_push(
+            alloc,
+            BodyObservation {
+                key: portable_body_key(sym, cfg_shape_digest),
+                source,
+                count: w,
+            },
+        )
+        .map_err(|_| PortablePgoError::AllocFailure)?;
+    }
+    for &sym in hot_symbols {
+        raw.try_push(
+            alloc,
+            BodyObservation {
+                key: portable_body_key(sym, cfg_shape_digest),
+                source,
+                count: JIT_HOT_BODY_WEIGHT,
+            },
+        )
+        .map_err(|_| PortablePgoError::AllocFailure)?;
+    }
+    PortablePgo::from_observations(raw.as_slice(), &[], &[], &[], alloc)
+}
+
+/// Join-semilattice merge of optional persisted `.blzpgo`, optional external CI/attested `.blzpgo`
+/// (`--pgo-profile`), and fresh local [`PortablePgo`], encoding canonical `BLZPGO01` bytes.
+///
+/// Commutative, associative, and idempotent: re-merging the same CI/attested `.blzpgo` produces
+/// bit-identical output without double-counting.
+pub(crate) fn merge_portable_pgo_bytes<'id, A: Allocator>(
+    existing_blzpgo: Option<&[u8]>,
+    external_blzpgo: Option<&[u8]>,
+    local_pgo: &PortablePgo<'_>,
+    alloc: &BrandedAlloc<'id, A>,
+) -> Result<UnmanagedVec<'id, u8>, PortablePgoError> {
+    let mut acc = LinearGuard::new(PortablePgo::empty(), move |p: PortablePgo<'id>| p.free(alloc));
+
+    if let Some(bytes) = existing_blzpgo {
+        let verified = decode_blzpgo(bytes)?;
+        let decoded = LinearGuard::new(verified.to_portable(alloc)?, move |p: PortablePgo<'id>| {
+            p.free(alloc);
+        });
+        let joined = acc.join(&decoded, alloc)?;
+        let prev = blaze_own::replace_linear(&mut *acc, joined);
+        prev.free(alloc);
+    }
+
+    if let Some(bytes) = external_blzpgo {
+        let verified = decode_blzpgo(bytes)?;
+        let decoded = LinearGuard::new(verified.to_portable(alloc)?, move |p: PortablePgo<'id>| {
+            p.free(alloc);
+        });
+        let joined = acc.join(&decoded, alloc)?;
+        let prev = blaze_own::replace_linear(&mut *acc, joined);
+        prev.free(alloc);
+    }
+
+    if !local_pgo.is_empty() {
+        let joined = acc.join(local_pgo, alloc)?;
+        let prev = blaze_own::replace_linear(&mut *acc, joined);
+        prev.free(alloc);
+    }
+
+    encode_blzpgo(&acc, alloc)
+}
+
+/// Verifies `blzpgo_bytes` once (Rule 74), projects across source buckets via
+/// [`project_weights`], and returns deterministic `(symbol_digest, weight)` pairs sorted
+/// descending by weight with ascending symbol tie-break.
+pub(crate) fn project_blzpgo_body_weights<'a>(
+    blzpgo_bytes: &[u8],
+    bucket_weights: SourceBucketWeights,
+    alloc: Alloc<'a>,
+) -> Result<AVec<'a, ([u8; 32], u64)>, PortablePgoError> {
+    let verified = decode_blzpgo(blzpgo_bytes)?;
+    with_brand(|brand| {
+        let ba = BrandedAlloc::new(alloc, brand);
+        let pgo = LinearGuard::new(verified.to_portable(&ba)?, |p: PortablePgo<'_>| p.free(&ba));
+        let projected = LinearGuard::new(
+            project_weights(&pgo, bucket_weights, &ba)?,
+            |w: ProjectedPortableWeights<'_>| w.free(&ba),
+        );
+        let mut by_sym: ByHash<[u8; 32], u64, Alloc<'a>> = ByHash::new_in(alloc);
+        for row in projected.bodies() {
+            if row.weight < PGO_WARMUP_MIN_WEIGHT {
+                continue;
+            }
+            let sym = row.key.item_body_digest;
+            let prev = by_sym.get(&sym).copied().unwrap_or(0);
+            by_sym.insert(sym, prev.saturating_add(row.weight));
+        }
+        let mut entries: AVec<'a, ([u8; 32], u64)> = Vec::with_capacity_in(by_sym.len(), alloc);
+        for (&sym, &weight) in by_sym.iter() {
+            entries.push((sym, weight));
+        }
+        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(entries)
+    })
+}
+
+/// Merges projected portable `.blzpgo` weights into an optional existing `BPG1` record using
+/// pointwise `max` per body symbol (idempotent across repeated `--pgo-profile` builds), returning
+/// sealed `BPG1` bytes directly consumable by `blaze run` and `blaze build`.
+pub(crate) fn merge_bpg1_with_blzpgo<'a>(
+    existing_bpg1: Option<&[u8]>,
+    blzpgo_bytes: &[u8],
+    bucket_weights: SourceBucketWeights,
+    alloc: Alloc<'a>,
+) -> Result<Vec<u8, Alloc<'a>>, PgoStoreError> {
+    let projected = project_blzpgo_body_weights(blzpgo_bytes, bucket_weights, alloc)
+        .map_err(|e| PgoStoreError::Portable(portable_pgo_error_label(e)))?;
+    let mut weights: ByHash<[u8; 32], u64, Alloc<'a>> = ByHash::new_in(alloc);
+    if let Some(bpg1) = existing_bpg1 {
+        let prev = PgoSiteTable::decode(bpg1, alloc).map_err(PgoStoreError::Decode)?;
+        for entry in prev.body_entries() {
+            if entry.weight > 0 {
+                weights.insert(entry.body.0, entry.weight);
+            }
+        }
+    }
+    for (sym, weight) in projected {
+        let prev = weights.get(&sym).copied().unwrap_or(0);
+        if weight > prev {
+            weights.insert(sym, weight);
+        }
+    }
+    let mut bodies = Vec::with_capacity_in(weights.len(), alloc);
+    for (&sym, &weight) in weights.iter() {
+        bodies.push(BodyWeight { body: BodyId(sym), weight });
+    }
+    let table = PgoSiteTable::new_in(&[], bodies.as_slice(), 1, alloc);
+    Ok(table.encode(alloc))
+}
+
+/// Computes the relative path `<home-blaze-root>/pgo` without duplicating the `.blaze` literal.
+fn home_pgo_dir_rel() -> FixedString<32> {
+    let mut rel = FixedString::<32>::new();
+    let _ = rel.str(blaze_paths::home::ROOT).str("/pgo");
+    rel
+}
+
+/// Computes `<64-hex(program_shape)>.blzpgo` filename.
+fn portable_pgo_file_name(program_shape: ContentId) -> FixedString<80> {
+    let mut hex_buf = [0u8; 64];
+    let hex_str = blaze_hex::encode_array_str::<32, 64>(&program_shape.0, &mut hex_buf);
+    let mut name = FixedString::<80>::new();
+    let _ = name.str(hex_str).str(".blzpgo");
+    name
+}
+
+/// Reads and verifies an external `--pgo-profile <path.blzpgo>` file via `bstd::fs::Fs` (Rule 74).
+pub(crate) fn load_external_blzpgo<'f>(
+    cx: &Cx,
+    fs: &Fs,
+    raw_path: &str,
+    frame: &'f Frame,
+) -> Result<(Bytes<'f>, [u8; 32]), crate::CliError> {
+    let err_msg = |label: &str| {
+        let mut msg = FixedString::<256>::new();
+        let _ = msg.str("--pgo-profile `").str(raw_path).str("`: ").str(label);
+        crate::CliError::PgoProfile(msg)
+    };
+    let mut bytes = Bytes::new_in(frame, "external .blzpgo profile");
+    if raw_path.starts_with('/') {
+        let Some((parent, file)) = blaze_paths::split_parent(raw_path) else {
+            return Err(err_msg("path has no parent directory"));
+        };
+        let Some((grand, leaf)) = blaze_paths::split_parent(parent) else {
+            return Err(err_msg("path must live inside a directory"));
+        };
+        let grand_root = if grand.is_empty() { "/" } else { grand };
+        let leaf_rel =
+            Path::new(leaf).map_err(|_: BstdPathError| err_msg("invalid parent directory"))?;
+        let file_rel = Path::new(file).map_err(|_: BstdPathError| err_msg("invalid filename"))?;
+        let dir = fs
+            .home(cx, grand_root, &leaf_rel)
+            .map_err(|_: HomeError| err_msg("cannot open profile directory"))?;
+        dir.read_all(cx, &file_rel, &mut bytes)
+            .map_err(|_: FsError| err_msg("cannot read `.blzpgo` file"))?;
+    } else {
+        let rel = Path::new(raw_path).map_err(|_: BstdPathError| err_msg("invalid relative path"))?;
+        fs.root()
+            .read_all(cx, &rel, &mut bytes)
+            .map_err(|_: FsError| err_msg("cannot read `.blzpgo` file"))?;
+    };
+    let verified = decode_blzpgo(bytes.as_slice())
+        .map_err(|e| err_msg(portable_pgo_error_label(e)))?;
+    let digest = verified.digest();
+    Ok((bytes, digest))
+}
+
+/// Loads an existing persisted `<home>/.blaze/pgo/<64-hex>.blzpgo` profile if present.
+pub(crate) fn load_home_blzpgo<'f>(
+    cx: &Cx,
+    fs: &Fs,
+    home: &str,
+    program_shape: ContentId,
+    frame: &'f Frame,
+) -> Result<Option<Bytes<'f>>, PgoStoreError> {
+    let dir_rel_str = home_pgo_dir_rel();
+    let Ok(dir_rel) = Path::new(dir_rel_str.as_str()) else {
+        return Ok(None);
+    };
+    let dir = match fs.home(cx, home, &dir_rel) {
+        Ok(d) => d,
+        Err(HomeError { why: HomeWhy::Fs(e), .. }) if matches!(e.kind, FsKind::NotFound) => {
+            return Ok(None);
+        }
+        Err(_) => return Err(PgoStoreError::Portable("cannot open home `.blaze/pgo` directory")),
+    };
+    let file_name = portable_pgo_file_name(program_shape);
+    let Ok(file_rel) = Path::new(file_name.as_str()) else {
+        return Ok(None);
+    };
+    let mut bytes = Bytes::new_in(frame, "persisted home .blzpgo profile");
+    match dir.read_all(cx, &file_rel, &mut bytes) {
+        Ok(_) => Ok(Some(bytes)),
+        Err(e) if matches!(e.kind, FsKind::NotFound) => Ok(None),
+        Err(e) => Err(PgoStoreError::Fs(e)),
+    }
+}
+
+/// Exports canonical deterministic `BLZPGO01` profile bytes to `<home>/.blaze/pgo/<64-hex>.blzpgo`.
+pub(crate) fn export_home_blzpgo(
+    cx: &Cx,
+    fs: &Fs,
+    home: &str,
+    program_shape: ContentId,
+    blzpgo_bytes: &[u8],
+) -> Result<(), PgoStoreError> {
+    let dir_rel_str = home_pgo_dir_rel();
+    let Ok(dir_rel) = Path::new(dir_rel_str.as_str()) else {
+        return Err(PgoStoreError::Portable("invalid home pgo directory path"));
+    };
+    let dir = fs
+        .home(cx, home, &dir_rel)
+        .map_err(|_: HomeError| PgoStoreError::Portable("cannot open home `.blaze/pgo` directory"))?;
+    let file_name = portable_pgo_file_name(program_shape);
+    let Ok(file_rel) = Path::new(file_name.as_str()) else {
+        return Err(PgoStoreError::Portable("invalid home pgo file path"));
+    };
+    dir.publish(cx, &file_rel, Content::bytes(blzpgo_bytes), Durable::No)
+        .map_err(PgoStoreError::Fs)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blaze_cas::plain::{Liveness, Settings as StoreSettings};
+    use blaze_core::FileName;
+    use blaze_core::sim::{Faults, Sim};
+    use crate::store::plain_place::{Facts, config, open};
+
+    macro_rules! must_ok {
+        ($expr:expr, $msg:expr) => {
+            match $expr {
+                Ok(v) => v,
+                Err(_) => panic!("{}", $msg),
+            }
+        };
+    }
+
+    #[test]
+    fn pgo_store_persists_decays_and_refuses_corrupt_bpg1() {
+        let alloc = blaze_own::testing::heap().alloc();
+        let sim = Sim::new(42, Faults::default());
+        let mut cfg = config(FileName::new("store").expect("dir"), &StoreSettings::default(), Facts { boot: Some(1), nonce: 1 }, alloc);
+        cfg.liveness = Liveness::Reached;
+        let lent = must_ok!(open(sim, cfg, alloc), "open store");
+
+        let shape = ContentId::of("pgo test shape", b"hello");
+        let ptr = pgo_ptr_key(shape);
+        assert!(must_ok!(load_pgo(&lent, &ptr), "empty").is_none());
+
+        let sym_a = [0xAA; 32];
+        let sym_b = [0xBB; 32];
+        let (p1, r1) = must_ok!(record_jit_pgo_call_counts(&lent, &ptr, &[(sym_a, 25)], &[], alloc), "write 1")
+            .expect("some");
+        assert_eq!(p1, ptr);
+        let (loaded_r1, bytes1) = must_ok!(load_pgo(&lent, &ptr), "load 1").expect("present");
+        assert_eq!(loaded_r1, r1);
+        let t1 = PgoSiteTable::decode(bytes1, alloc).expect("decode 1");
+        assert_eq!(t1.body_weight(BodyId(sym_a)), 25);
+        assert_eq!(t1.body_weight(BodyId(sym_b)), 0);
+
+        // Second run executes sym_a (25 calls) and sym_b (10 calls):
+        // sym_a decays (25 * 7 / 8 = 21) + 25 = 46, sym_b = 10.
+        let (_, r2) = must_ok!(record_jit_pgo_call_counts(&lent, &ptr, &[(sym_a, 25), (sym_b, 10)], &[], alloc), "write 2")
+            .expect("some");
+        assert_ne!(r2, r1);
+        let (_, bytes2) = must_ok!(load_pgo(&lent, &ptr), "load 2").expect("present");
+        let t2 = PgoSiteTable::decode(bytes2, alloc).expect("decode 2");
+        assert!(t2.body_weight(BodyId(sym_a)) > t2.body_weight(BodyId(sym_b)));
+        assert_eq!(t2.body_weight(BodyId(sym_b)), 10);
+
+        // Zero-call symbols are never recorded.
+        let zero_only = must_ok!(record_jit_pgo_call_counts(&lent, &ptr, &[(sym_b, 0)], &[], alloc), "zero");
+        assert!(zero_only.is_none());
+
+        // Corrupt BPG1 bytes must be refused cleanly (Rule 3).
+        let mut corrupt = Vec::new_in(alloc);
+        corrupt.extend_from_slice(bytes2);
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xFF;
+        assert!(merge_jit_call_counts(Some(corrupt.as_slice()), &[(sym_a, 1)], &[], alloc).is_err());
+    }
+
+    #[test]
+    fn weighted_pgo_ranks_hot_above_promote_threshold_and_decays_cleanly() {
+        use blaze_cas::plain::{Liveness, Settings as StoreSettings};
+        use blaze_core::FileName;
+        use blaze_core::sim::{Faults, Sim};
+        use crate::store::plain_place::{Facts, config, open};
+
+        let alloc = blaze_own::testing::heap().alloc();
+        let sim = Sim::new(77, Faults::default());
+        let mut cfg = config(
+            FileName::new("store").expect("dir"),
+            &StoreSettings::default(),
+            Facts { boot: Some(1), nonce: 2 },
+            alloc,
+        );
+        cfg.liveness = Liveness::Reached;
+        let lent = must_ok!(open(sim, cfg, alloc), "open store");
+
+        let shape = ContentId::of("pgo weighted shape", b"weighted");
+        let ptr = pgo_ptr_key(shape);
+        let cold_low = [0x10; 32];
+        let cold_high = [0x11; 32];
+        let hot_sym = [0x22; 32];
+
+        // Real call counts rank hotter cold functions strictly above colder ones, and hot_sym >= 400.
+        let (_, rec1) = must_ok!(
+            record_jit_pgo_call_counts(
+                &lent,
+                &ptr,
+                &[(cold_low, 3), (cold_high, 40), (hot_sym, 64)],
+                &[hot_sym],
+                alloc,
+            ),
+            "write weighted"
+        )
+        .expect("some");
+        let (loaded_rec, bytes1) = must_ok!(load_pgo(&lent, &ptr), "load").expect("present");
+        assert_eq!(loaded_rec, rec1);
+
+        let weights = hot_symbols_in(bytes1, alloc).expect("hot_symbols_in");
+        assert_eq!(weights.get(&cold_low).copied(), Some(3));
+        assert_eq!(weights.get(&cold_high).copied(), Some(40));
+        assert_eq!(weights.get(&hot_sym).copied(), Some(JIT_HOT_BODY_WEIGHT));
+        assert!(weights.get(&cold_high).copied().unwrap_or(0) > weights.get(&cold_low).copied().unwrap_or(0));
+        assert!(weights.get(&hot_sym).copied().unwrap_or(0) >= PGO_OPT_PROMOTE_THRESHOLD);
+        assert!(weights.get(&cold_high).copied().unwrap_or(0) < PGO_OPT_PROMOTE_THRESHOLD);
+
+        // Second run executes cold_high (40 calls) only: hot_sym decays 1000 * 7 / 8 = 875 (still >= 400),
+        // cold_high decays 40 * 7 / 8 + 40 = 75.
+        let _ = must_ok!(record_jit_pgo_call_counts(&lent, &ptr, &[(cold_high, 40)], &[], alloc), "write 2");
+        let (_, bytes2) = must_ok!(load_pgo(&lent, &ptr), "load 2").expect("present");
+        let weights2 = hot_symbols_in(bytes2, alloc).expect("hot_symbols_in 2");
+        assert_eq!(weights2.get(&hot_sym).copied(), Some(875));
+        assert_eq!(weights2.get(&cold_high).copied(), Some(75));
+
+        // Corrupt bytes refused by `hot_symbols_in`.
+        assert!(hot_symbols_in(&bytes2[..bytes2.len() - 1], alloc).is_err());
+    }
+
+    #[test]
+    fn cold_executed_weight_never_reaches_opt_promote_threshold_after_50_runs() {
+        let alloc = blaze_own::testing::heap().alloc();
+        let cold_sym = [0x33; 32];
+        let hot_sym = [0x44; 32];
+        let sub_threshold_calls = blaze_launch::wire::tier_up::TIER_UP_CALL_THRESHOLD - 1;
+
+        // Run 1: both execute; only `hot_sym` crosses threshold / is promoted (`JIT_HOT_BODY_WEIGHT`).
+        let mut bpg1 = merge_jit_call_counts(
+            None,
+            &[(cold_sym, sub_threshold_calls), (hot_sym, blaze_launch::wire::tier_up::TIER_UP_CALL_THRESHOLD)],
+            &[hot_sym],
+            alloc,
+        )
+        .expect("run 1");
+
+        // Runs 2..=50: cold_sym executes at `threshold - 1` every run (`hot_sym` decays).
+        for run in 2..=50usize {
+            bpg1 = merge_jit_call_counts(Some(bpg1.as_slice()), &[(cold_sym, sub_threshold_calls)], &[], alloc)
+                .expect("merge");
+            let weights = hot_symbols_in(bpg1.as_slice(), alloc).expect("decode");
+            let cold_w = weights.get(&cold_sym).copied().unwrap_or(0);
+            let hot_w = weights.get(&hot_sym).copied().unwrap_or(0);
+            assert!(
+                cold_w < PGO_OPT_PROMOTE_THRESHOLD,
+                "run {run}: cold executed weight {cold_w} must stay strictly below PGO_OPT_PROMOTE_THRESHOLD ({PGO_OPT_PROMOTE_THRESHOLD})"
+            );
+            assert!(
+                cold_w <= 384,
+                "run {run}: cold executed weight {cold_w} must stay bounded by steady-state ceiling 384"
+            );
+            if run <= 7 {
+                assert!(
+                    hot_w >= PGO_OPT_PROMOTE_THRESHOLD,
+                    "run {run}: hot weight {hot_w} must stay >= PGO_OPT_PROMOTE_THRESHOLD across 7 runs"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pgo_body_entries_orders_deterministically_and_refuses_corrupt_bpg1() {
+        let alloc = blaze_own::testing::heap().alloc();
+        let sym_zero = [0x01; 32];
+        let sym_tie_hi = [0x40; 32];
+        let sym_tie_lo = [0x20; 32];
+        let sym_hot = [0x99; 32];
+        let sym_warm = [0x10; 32];
+
+        let table = PgoSiteTable::new_in(
+            &[],
+            &[
+                BodyWeight { body: BodyId(sym_zero), weight: 0 },
+                BodyWeight { body: BodyId(sym_tie_hi), weight: 500 },
+                BodyWeight { body: BodyId(sym_warm), weight: PGO_WARMUP_MIN_WEIGHT },
+                BodyWeight { body: BodyId(sym_hot), weight: 1200 },
+                BodyWeight { body: BodyId(sym_tie_lo), weight: 500 },
+            ],
+            1,
+            alloc,
+        );
+        let encoded = table.encode(alloc);
+
+        let entries = pgo_body_entries_in(encoded.as_slice(), alloc).expect("decode valid BPG1");
+        assert_eq!(
+            entries.as_slice(),
+            &[
+                (sym_hot, 1200),
+                (sym_tie_lo, 500),
+                (sym_tie_hi, 500),
+                (sym_warm, PGO_WARMUP_MIN_WEIGHT),
+            ],
+            "entries must filter < PGO_WARMUP_MIN_WEIGHT and sort (weight DESC, symbol ASC)"
+        );
+
+        // Corrupt magic, truncated payload, and flipped digest byte must all be refused (Rule 3).
+        assert!(pgo_body_entries_in(b"NOPE", alloc).is_err());
+        assert!(pgo_body_entries_in(&encoded[..encoded.len() - 1], alloc).is_err());
+        let mut flipped = Vec::new_in(alloc);
+        flipped.extend_from_slice(encoded.as_slice());
+        let last = flipped.len() - 1;
+        flipped[last] ^= 0x5A;
+        assert!(pgo_body_entries_in(flipped.as_slice(), alloc).is_err());
+    }
+
+    #[test]
+    fn blzpgo_portable_lattice_round_trips_merges_idempotently_and_projects_into_bpg1() {
+        let alloc = blaze_own::testing::heap().alloc();
+        let sym_a = [0xA1; 32];
+        let sym_b = [0xB2; 32];
+        let cfg_shape = [0x07; 32];
+
+        with_brand(|brand| {
+            let ba = BrandedAlloc::new(alloc, brand);
+
+            // Build a CI shard `.blzpgo` profile.
+            let ci_obs = [
+                BodyObservation {
+                    key: portable_body_key(sym_a, cfg_shape),
+                    source: PgoSourceBucket::CiShard(1),
+                    count: 500,
+                },
+                BodyObservation {
+                    key: portable_body_key(sym_b, cfg_shape),
+                    source: PgoSourceBucket::ReleaseAttested(1),
+                    count: 300,
+                },
+            ];
+            let Ok(ci_pgo_raw) = PortablePgo::from_observations(&ci_obs, &[], &[], &[], &ba) else {
+                panic!("ci portable pgo");
+            };
+            let ci_pgo = LinearGuard::new(ci_pgo_raw, |p: PortablePgo<'_>| p.free(&ba));
+            let Ok(ci_bytes_raw) = encode_blzpgo(&ci_pgo, &ba) else {
+                panic!("encode ci blzpgo");
+            };
+            let ci_bytes = LinearGuard::new(ci_bytes_raw, |v: UnmanagedVec<'_, u8>| v.free(&ba));
+
+            // Build local JIT observation lattice.
+            let Ok(local_raw) = build_local_portable_pgo(
+                &[(sym_a, 20)],
+                &[sym_a],
+                cfg_shape,
+                0,
+                &ba,
+            ) else {
+                panic!("build local portable pgo");
+            };
+            let local_pgo = LinearGuard::new(local_raw, |p: PortablePgo<'_>| p.free(&ba));
+
+            // Lattice merge local + CI shard -> canonical `BLZPGO01` bytes.
+            let Ok(merged1_raw) =
+                merge_portable_pgo_bytes(None, Some(ci_bytes.as_slice()), &local_pgo, &ba)
+            else {
+                panic!("merge 1");
+            };
+            let merged1 = LinearGuard::new(merged1_raw, |v: UnmanagedVec<'_, u8>| v.free(&ba));
+
+            // Re-merging the exact same CI shard + local observations MUST be bit-identical (idempotence!).
+            let Ok(merged2_raw) = merge_portable_pgo_bytes(
+                Some(merged1.as_slice()),
+                Some(ci_bytes.as_slice()),
+                &local_pgo,
+                &ba,
+            ) else {
+                panic!("merge 2");
+            };
+            let merged2 = LinearGuard::new(merged2_raw, |v: UnmanagedVec<'_, u8>| v.free(&ba));
+            assert_eq!(merged1.as_slice(), merged2.as_slice());
+
+            // Projected weights combine distinct buckets (CiShard=1x, ReleaseAttested=2x, LocalRun=4x):
+            // sym_a = 500*1 + 1000*4 = 4500, sym_b = 300*2 = 600.
+            let Ok(projected) =
+                project_blzpgo_body_weights(merged1.as_slice(), SourceBucketWeights::DEFAULT, alloc)
+            else {
+                panic!("project weights");
+            };
+            assert_eq!(projected.as_slice(), &[(sym_a, 4500), (sym_b, 600)]);
+
+            // Merging `.blzpgo` into `BPG1` makes weights directly consumable by JIT + AOT.
+            let bpg1 = must_ok!(
+                merge_bpg1_with_blzpgo(None, merged1.as_slice(), SourceBucketWeights::DEFAULT, alloc),
+                "merge into bpg1"
+            );
+            let map = hot_symbols_in(bpg1.as_slice(), alloc).expect("decode merged bpg1");
+            assert_eq!(map.get(&sym_a).copied(), Some(4500));
+            assert_eq!(map.get(&sym_b).copied(), Some(600));
+
+            // 1-bit tamper in `.blzpgo` is refused loudly.
+            let mut tampered = Vec::new_in(alloc);
+            tampered.extend_from_slice(merged1.as_slice());
+            let last = tampered.len() - 1;
+            tampered[last] ^= 0x01;
+            assert!(
+                project_blzpgo_body_weights(tampered.as_slice(), SourceBucketWeights::DEFAULT, alloc)
+                    .is_err()
+            );
+        });
+    }
+}

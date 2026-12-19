@@ -1,0 +1,578 @@
+//! The edition of the Rust language used in a crate.
+//!
+//! A sans-IO core: `core` only, and nothing allocates. The deprecated
+//! [`BlazeEdition::from_manifest`] and its [`UnknownBlazeEdition`] (which borrows the caller's
+//! text) stay while blaze-new and the `parser`/`syntax` re-exports name them; the form to use is
+//! [`BlazeEdition::of_manifest`] with [`NoEdition`].
+// This should live in a separate crate because we use it in both actual code and codegen.
+
+#![no_std]
+#![feature(register_tool, custom_inner_attributes)]
+#![register_tool(blaze)]
+#![blaze::sans_io]
+#![deny(blaze::sans_io_core, blaze::std_use, blaze::implicit_allocator, blaze::process_static)]
+#![forbid(unsafe_code)]
+
+use core::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Edition {
+    // The syntax context stuff needs the discriminants to start from 0 and be consecutive.
+    Edition2015 = 0,
+    Edition2018,
+    Edition2021,
+    Edition2024,
+}
+
+impl Edition {
+    pub const DEFAULT: Edition = Edition::Edition2015;
+    pub const LATEST: Edition = Edition::Edition2024;
+    pub const CURRENT: Edition = Edition::Edition2024;
+
+    pub fn from_u32(u32: u32) -> Edition {
+        match u32 {
+            0 => Edition::Edition2015,
+            1 => Edition::Edition2018,
+            2 => Edition::Edition2021,
+            3 => Edition::Edition2024,
+            _ => panic!("invalid edition"),
+        }
+    }
+
+    pub fn at_least_2024(self) -> bool {
+        self >= Edition::Edition2024
+    }
+
+    pub fn at_least_2021(self) -> bool {
+        self >= Edition::Edition2021
+    }
+
+    pub fn at_least_2018(self) -> bool {
+        self >= Edition::Edition2018
+    }
+
+    pub fn number(&self) -> usize {
+        match self {
+            Edition::Edition2015 => 2015,
+            Edition::Edition2018 => 2018,
+            Edition::Edition2021 => 2021,
+            Edition::Edition2024 => 2024,
+        }
+    }
+
+    pub fn iter() -> impl Iterator<Item = Edition> {
+        [Edition::Edition2015, Edition::Edition2018, Edition::Edition2021, Edition::Edition2024]
+            .iter()
+            .copied()
+    }
+}
+
+/// A text that is no Rust edition. The text is the caller's, so the error holds none of it
+/// (the caller names it beside this).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseEditionError(());
+
+impl core::error::Error for ParseEditionError {}
+impl fmt::Display for ParseEditionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid edition: none of `2015`, `2018`, `2021` or `2024`")
+    }
+}
+
+impl core::str::FromStr for Edition {
+    type Err = ParseEditionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let res = match s {
+            "2015" => Edition::Edition2015,
+            "2018" => Edition::Edition2018,
+            "2021" => Edition::Edition2021,
+            "2024" => Edition::Edition2024,
+            _ => return Err(ParseEditionError(())),
+        };
+        Ok(res)
+    }
+}
+
+impl fmt::Display for Edition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Edition::Edition2015 => "2015",
+            Edition::Edition2018 => "2018",
+            Edition::Edition2021 => "2021",
+            Edition::Edition2024 => "2024",
+        })
+    }
+}
+
+/// A blaze edition (docs/plan/design/std.md, "The blaze edition: opting in";
+/// docs/plan/design/edition.md): a package opts in with `edition = "blaze-2026.11"` in
+/// its manifest, which is the Rust edition [`BlazeEdition::rust`] plus the crate attribute
+/// [`BlazeEdition::crate_attr`] on each of the package's crates (but its build script and a
+/// proc-macro target). Under it the crate's `std` is the dependency named
+/// [`BlazeEdition::STD`], its prelude is that crate's `prelude::` module
+/// [`BlazeEdition::prelude`], and a program's `main` takes its world as parameters. A crate
+/// without the attribute is Rust's, unchanged. The one home of every spelling: the manifest's
+/// value, the attribute, the prelude's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum BlazeEdition {
+    /// `blaze-2026.11`: Rust 2024, `std` is bstd, `main` takes `&Cx` and `Io`.
+    Blaze2026_11 = 0,
+    /// `blaze-2027`: Rust 2024, `std` is bstd, closed effects by default, and
+    /// [`Extensions::BLAZE_2027`] on by default.
+    Blaze2027 = 1,
+}
+
+/// A manifest's `edition` that starts [`BlazeEdition::MANIFEST_PREFIX`] and is no blaze
+/// edition's: the value as written.
+///
+/// Deprecated: use [`BlazeEdition::of_manifest`], whose [`NoEdition::UnknownBlaze`] holds none
+/// of it (the caller has the text and names it; [`KnownBlazeEditions`] prints what is known).
+/// It borrows the caller's text; it goes once blaze-new and the `parser`/`syntax` re-exports
+/// stop naming it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownBlazeEdition<'a> {
+    pub written: &'a str,
+}
+
+impl core::error::Error for UnknownBlazeEdition<'_> {}
+impl fmt::Display for UnknownBlazeEdition<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "`{}` is no blaze edition: this blaze knows {KnownBlazeEditions}", self.written)
+    }
+}
+
+/// Every blaze edition this blaze knows, as a manifest spells them, comma separated and each in
+/// backticks: what a refusal of an unknown `blaze-` value prints after it names the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownBlazeEditions;
+
+impl fmt::Display for KnownBlazeEditions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, it) in BlazeEdition::ALL.iter().enumerate() {
+            write!(f, "{}`{}`", if at == 0 { "" } else { ", " }, it.manifest())?;
+        }
+        Ok(())
+    }
+}
+
+impl BlazeEdition {
+    /// The newest stable blaze edition: what `blaze new` writes, and what `blaze::not_latest_edition` asks for.
+    pub const LATEST: BlazeEdition = BlazeEdition::Blaze2026_11;
+    /// The next opt-in blaze edition (`blaze-2027`): closed effects and [`Extensions::BLAZE_2027`] by default.
+    pub const NEXT: BlazeEdition = BlazeEdition::Blaze2027;
+    /// Every blaze edition, oldest first.
+    pub const ALL: [BlazeEdition; 2] = [BlazeEdition::Blaze2026_11, BlazeEdition::Blaze2027];
+    /// What a manifest's `edition` starts with when it names a blaze edition.
+    pub const MANIFEST_PREFIX: &'static str = "blaze-";
+    /// The name of the dependency a crate of a blaze edition calls `std`: blaze's standard
+    /// library's lib (crates/blaze-std).
+    pub const STD: &'static str = "bstd";
+    /// The path of the crate attribute that says a crate's blaze edition.
+    pub const ATTR: &'static str = "blaze::edition";
+    /// The module blaze appends to the root of a program of a blaze edition, whose `main`
+    /// is the program's entry (it calls the crate's own `main` with the roots it takes).
+    pub const ENTRY_MODULE: &'static str = "__blaze_entry";
+
+    /// Its version, as the crate attribute says it: `2026.11`, `2027`.
+    pub const fn version(self) -> &'static str {
+        match self {
+            BlazeEdition::Blaze2026_11 => "2026.11",
+            BlazeEdition::Blaze2027 => "2027",
+        }
+    }
+
+    /// What a manifest's `edition` says for it: `blaze-2026.11`, `blaze-2027`.
+    pub const fn manifest(self) -> &'static str {
+        match self {
+            BlazeEdition::Blaze2026_11 => "blaze-2026.11",
+            BlazeEdition::Blaze2027 => "blaze-2027",
+        }
+    }
+
+    /// The Rust edition its syntax and name resolution are.
+    pub const fn rust(self) -> Edition {
+        match self {
+            BlazeEdition::Blaze2026_11 => Edition::Edition2024,
+            BlazeEdition::Blaze2027 => Edition::Edition2024,
+        }
+    }
+
+    /// The module of its `std`'s `prelude` a crate of it has in scope: `blaze_2026_11`.
+    /// `Blaze2027` shares `bstd::prelude::blaze_2026_11` until `bstd` ships a distinct 2027 prelude.
+    pub const fn prelude(self) -> &'static str {
+        match self {
+            BlazeEdition::Blaze2026_11 => "blaze_2026_11",
+            BlazeEdition::Blaze2027 => "blaze_2026_11",
+        }
+    }
+
+    /// Its crate attribute as a crate is given it beside its root's own (base-db's
+    /// `crate_attrs`, each with `#![` and `]` around it): `#![blaze::edition = "2026.11"]`.
+    pub const fn crate_attr(self) -> &'static str {
+        match self {
+            BlazeEdition::Blaze2026_11 => "#![blaze::edition = \"2026.11\"]",
+            BlazeEdition::Blaze2027 => "#![blaze::edition = \"2027\"]",
+        }
+    }
+
+    /// Whether functions in this edition have closed (declared) effects by default.
+    pub const fn closed_effects_by_default(self) -> bool {
+        match self {
+            BlazeEdition::Blaze2026_11 => false,
+            BlazeEdition::Blaze2027 => true,
+        }
+    }
+
+    /// The blaze syntax extensions enabled by default for crates on this edition.
+    pub const fn default_extensions(self) -> Extensions {
+        match self {
+            BlazeEdition::Blaze2026_11 => Extensions::NONE,
+            BlazeEdition::Blaze2027 => Extensions::BLAZE_2027,
+        }
+    }
+
+    /// The edition whose version is `version` (`2026.11`), as its crate attribute says it.
+    pub fn from_version(version: &str) -> Option<BlazeEdition> {
+        BlazeEdition::ALL.into_iter().find(|it| it.version() == version)
+    }
+
+    /// The blaze edition a manifest's `edition` names: `Ok(None)` for one that does not
+    /// start [`BlazeEdition::MANIFEST_PREFIX`] (a Rust edition, or nothing blaze reads here),
+    /// [`NoEdition::UnknownBlaze`] for one that does and is no blaze edition's. The error holds
+    /// none of `written`: the caller names it, and [`KnownBlazeEditions`] what is known.
+    pub fn of_manifest(written: &str) -> Result<Option<BlazeEdition>, NoEdition> {
+        if !written.starts_with(BlazeEdition::MANIFEST_PREFIX) {
+            return Ok(None);
+        }
+        match BlazeEdition::ALL.into_iter().find(|it| it.manifest() == written) {
+            Some(it) => Ok(Some(it)),
+            None => Err(NoEdition::UnknownBlaze),
+        }
+    }
+
+    /// [`BlazeEdition::of_manifest`] with the refusal borrowing `written`.
+    ///
+    /// Deprecated: use [`BlazeEdition::of_manifest`]. Its one caller today: blaze-new (lib.rs,
+    /// which drops the error).
+    pub fn from_manifest(written: &str) -> Result<Option<BlazeEdition>, UnknownBlazeEdition<'_>> {
+        BlazeEdition::of_manifest(written).map_err(|_| UnknownBlazeEdition { written })
+    }
+}
+
+/// What a package's `edition` means for the code under it: the Rust edition its files are
+/// parsed and resolved in, and for a blaze edition that its `std` is bstd. The one reading
+/// of a manifest's `edition` value ([`PackageEdition::of_manifest`]); every reader of a
+/// manifest (blaze-manifest's workspace reader, the driver) asks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PackageEdition {
+    /// The Rust edition its syntax and name resolution are.
+    pub syntax: Edition,
+    /// The blaze edition it is, when it is one.
+    pub blaze: Option<BlazeEdition>,
+}
+
+/// A manifest `edition` value that is no Rust edition and no blaze edition: the value is the
+/// caller's text, so the error holds none of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoEdition {
+    /// `blaze-...` naming no blaze edition this blaze knows.
+    UnknownBlaze,
+    /// Anything else that is not `2015`, `2018`, `2021` or `2024`.
+    Unknown,
+}
+
+impl fmt::Display for NoEdition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoEdition::UnknownBlaze => f.write_str("no blaze edition this blaze knows"),
+            NoEdition::Unknown => f.write_str("none of `2015`, `2018`, `2021`, `2024` or a blaze edition"),
+        }
+    }
+}
+
+impl core::error::Error for NoEdition {}
+
+impl PackageEdition {
+    /// A package with no `edition`: 2015, as cargo reads it.
+    pub const DEFAULT: PackageEdition = PackageEdition { syntax: Edition::Edition2015, blaze: None };
+
+    /// The edition a manifest's `edition = "..."` names: a Rust edition's year, or a blaze
+    /// edition's spelling ([`BlazeEdition::manifest`], `blaze-2026.11`), whose syntax is its
+    /// [`BlazeEdition::rust`].
+    pub fn of_manifest(written: &str) -> Result<PackageEdition, NoEdition> {
+        let syntax = match written {
+            "2015" => Edition::Edition2015,
+            "2018" => Edition::Edition2018,
+            "2021" => Edition::Edition2021,
+            "2024" => Edition::Edition2024,
+            _ => {
+                return match BlazeEdition::of_manifest(written)? {
+                    Some(blaze) => Ok(PackageEdition { syntax: blaze.rust(), blaze: Some(blaze) }),
+                    None => Err(NoEdition::Unknown),
+                };
+            }
+        };
+        Ok(PackageEdition { syntax, blaze: None })
+    }
+
+    /// The name its code calls `std` by: [`BlazeEdition::STD`] (`bstd`) for a blaze edition,
+    /// `std` for a Rust one.
+    pub const fn std_crate(self) -> &'static str {
+        match self.blaze {
+            Some(_) => BlazeEdition::STD,
+            None => "std",
+        }
+    }
+}
+
+impl fmt::Display for BlazeEdition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.manifest())
+    }
+}
+
+/// blaze's syntax extensions a crate turns on with a crate attribute, which change what the
+/// parser accepts (docs/plan/design/edition.md): with none on, the parser is Rust's, error
+/// for error. A file's tree is a function of its text, its [`Edition`] and this set, and every
+/// key of a parse holds all three (the `span` crate's `EditionedFileId` carries the set beside
+/// the edition). Each bit is one extension; the set is closed, and an unknown bit is refused
+/// when read back ([`Extensions::from_bits`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Extensions {
+    bits: u8,
+}
+
+impl Extensions {
+    /// No extension: Rust's syntax.
+    pub const NONE: Extensions = Extensions { bits: 0 };
+    /// `#![blaze::uniq]`: `&uniq T`, `&'a uniq T`, `&uniq expr`, `&uniq self`, `ref uniq x`
+    /// and the pattern `&uniq pat` are the unique reference, spelled for what it guarantees; each is exactly
+    /// its `mut` spelling from the syntax tree on (docs/plan/design/edition.md, change 10).
+    pub const UNIQ: Extensions = Extensions { bits: 1 << 0 };
+    /// `#![blaze::error_unions]`: `A | B` in type position (docs/plan/design/edition.md,
+    /// change 2).
+    pub const ERROR_UNIONS: Extensions = Extensions { bits: 1 << 1 };
+    /// `#![blaze::records]`: the record type `{ a: T, b: U }`, the record value
+    /// `{ a: x, b: y }`, the record pattern `{ a, b: p, .. }` and a record parameter's field
+    /// defaults (docs/plan/design/records.md; docs/plan/design/edition.md, change 4).
+    pub const RECORDS: Extensions = Extensions { bits: 1 << 2 };
+    /// `#![blaze::compute]`: pure parallel comprehensions `for [i: N]` and algebraic
+    /// reductions `sum[k: K]`.
+    pub const COMPUTE: Extensions = Extensions { bits: 1 << 3 };
+    /// `#![blaze::numeric]`: lexical `with numeric(...)` contracts.
+    pub const NUMERIC: Extensions = Extensions { bits: 1 << 4 };
+    /// `#![blaze::schedule]`: verified `#[blaze::schedule(...)]` lowering blocks.
+    pub const SCHEDULE: Extensions = Extensions { bits: 1 << 5 };
+    /// Every syntax extension enabled by default under [`BlazeEdition::Blaze2027`].
+    pub const BLAZE_2027: Extensions = Extensions {
+        bits: Self::UNIQ.bits
+            | Self::ERROR_UNIONS.bits
+            | Self::RECORDS.bits
+            | Self::COMPUTE.bits
+            | Self::NUMERIC.bits
+            | Self::SCHEDULE.bits,
+    };
+    /// Every extension, in bit order: what a test walks to cover each set.
+    pub const ALL: [Extensions; 6] = [
+        Extensions::UNIQ,
+        Extensions::ERROR_UNIONS,
+        Extensions::RECORDS,
+        Extensions::COMPUTE,
+        Extensions::NUMERIC,
+        Extensions::SCHEDULE,
+    ];
+    /// How many low bits the set takes: one per extension.
+    pub const BITS: u32 = Self::ALL.len() as u32;
+    /// Every bit some extension has.
+    const KNOWN: u8 = (1 << Self::BITS) - 1;
+
+    /// The set as one byte, for a key or an encoding, as [`Extensions::from_bits`] reads it
+    /// back.
+    pub const fn bits(self) -> u8 {
+        self.bits
+    }
+
+    /// The set of `bits`, or `None` when a bit is no extension's.
+    pub const fn from_bits(bits: u8) -> Option<Extensions> {
+        match bits & !Self::KNOWN {
+            0 => Some(Extensions { bits }),
+            _ => None,
+        }
+    }
+
+    /// Both sets' extensions.
+    #[must_use]
+    pub const fn with(self, other: Extensions) -> Extensions {
+        Extensions { bits: self.bits | other.bits }
+    }
+
+    /// Whether no extension is on.
+    pub const fn is_none(self) -> bool {
+        self.bits == 0
+    }
+
+    /// Whether `#![blaze::uniq]` is on.
+    pub const fn uniq(self) -> bool {
+        self.bits & Self::UNIQ.bits != 0
+    }
+
+    /// Whether `#![blaze::error_unions]` is on.
+    pub const fn error_unions(self) -> bool {
+        self.bits & Self::ERROR_UNIONS.bits != 0
+    }
+
+    /// Whether `#![blaze::records]` is on.
+    pub const fn records(self) -> bool {
+        self.bits & Self::RECORDS.bits != 0
+    }
+
+    /// Whether `#![blaze::compute]` is on.
+    pub const fn compute(self) -> bool {
+        self.bits & Self::COMPUTE.bits != 0
+    }
+
+    /// Whether `#![blaze::numeric]` is on.
+    pub const fn numeric(self) -> bool {
+        self.bits & Self::NUMERIC.bits != 0
+    }
+
+    /// Whether `#![blaze::schedule]` is on.
+    pub const fn schedule(self) -> bool {
+        self.bits & Self::SCHEDULE.bits != 0
+    }
+}
+
+#[cfg(test)]
+mod blaze_edition_tests {
+    use core::fmt::{self, Write};
+
+    use blaze_own::FixedString;
+
+    use super::{
+        BlazeEdition, Edition, Extensions, KnownBlazeEditions, NoEdition, PackageEdition,
+        ParseEditionError,
+    };
+
+    /// What `args` prints, inline: no test here prints past 128 bytes, and one that did is
+    /// refused by name rather than cut.
+    fn said(args: fmt::Arguments<'_>) -> FixedString<128> {
+        let mut out = FixedString::new();
+        out.write_fmt(args).expect("a test's text fits 128 bytes");
+        out
+    }
+
+    /// Each blaze edition is read back from each of its spellings, and every spelling is
+    /// derived from the version: the manifest's value and the crate attribute.
+    #[test]
+    fn every_spelling_of_a_blaze_edition_reads_back() {
+        for it in BlazeEdition::ALL {
+            assert_eq!(BlazeEdition::from_version(it.version()), Some(it));
+            assert_eq!(BlazeEdition::of_manifest(it.manifest()), Ok(Some(it)));
+            assert_eq!(BlazeEdition::from_manifest(it.manifest()), Ok(Some(it)));
+            assert_eq!(
+                PackageEdition::of_manifest(it.manifest()),
+                Ok(PackageEdition { syntax: it.rust(), blaze: Some(it) })
+            );
+            assert_eq!(it.manifest(), &*said(format_args!("{}{}", BlazeEdition::MANIFEST_PREFIX, it.version())));
+            assert_eq!(it.crate_attr(), &*said(format_args!("#![{} = \"{}\"]", BlazeEdition::ATTR, it.version())));
+            assert_eq!(&*said(format_args!("{it}")), it.manifest());
+        }
+        assert_eq!(BlazeEdition::Blaze2026_11.prelude(), "blaze_2026_11");
+        assert_eq!(BlazeEdition::Blaze2027.prelude(), "blaze_2026_11");
+        assert_eq!(BlazeEdition::LATEST, BlazeEdition::Blaze2026_11);
+        assert_eq!(BlazeEdition::NEXT, BlazeEdition::Blaze2027);
+        assert_eq!(BlazeEdition::NEXT, *BlazeEdition::ALL.last().unwrap());
+        assert_eq!(BlazeEdition::Blaze2026_11.rust(), Edition::Edition2024);
+        assert_eq!(BlazeEdition::Blaze2027.rust(), Edition::Edition2024);
+    }
+
+    /// `Blaze2027` enables closed effects by default and turns on all 6 syntax extensions;
+    /// `Blaze2026_11` keeps open effects and no default extensions.
+    #[test]
+    fn blaze_2027_closed_effects_and_default_extensions() {
+        assert!(!BlazeEdition::Blaze2026_11.closed_effects_by_default());
+        assert!(BlazeEdition::Blaze2027.closed_effects_by_default());
+
+        assert_eq!(BlazeEdition::Blaze2026_11.default_extensions(), Extensions::NONE);
+        assert_eq!(BlazeEdition::Blaze2027.default_extensions(), Extensions::BLAZE_2027);
+
+        let all = Extensions::ALL.into_iter().fold(Extensions::NONE, Extensions::with);
+        assert_eq!(Extensions::BLAZE_2027, all);
+        assert!(Extensions::BLAZE_2027.uniq());
+        assert!(Extensions::BLAZE_2027.error_unions());
+        assert!(Extensions::BLAZE_2027.records());
+        assert!(Extensions::BLAZE_2027.compute());
+        assert!(Extensions::BLAZE_2027.numeric());
+        assert!(Extensions::BLAZE_2027.schedule());
+        assert!(!Extensions::BLAZE_2027.is_none());
+    }
+
+    /// All 6 extension bits round-trip through `bits()`/`from_bits()`, unknown upper bits are
+    /// refused, and every predicate checks its own bit exclusively.
+    #[test]
+    fn extensions_all_six_bits_round_trip() {
+        assert_eq!(Extensions::ALL.len(), 6);
+        assert_eq!(Extensions::BITS, 6);
+        assert!(Extensions::NONE.is_none());
+        assert!(!Extensions::NONE.uniq());
+        assert!(!Extensions::NONE.error_unions());
+        assert!(!Extensions::NONE.records());
+        assert!(!Extensions::NONE.compute());
+        assert!(!Extensions::NONE.numeric());
+        assert!(!Extensions::NONE.schedule());
+
+        for raw in 0u8..=u8::MAX {
+            if raw < (1u8 << Extensions::BITS) {
+                let ext = Extensions::from_bits(raw).expect("valid 6-bit mask");
+                assert_eq!(ext.bits(), raw);
+                assert_eq!(ext.is_none(), raw == 0);
+                assert_eq!(ext.uniq(), raw & (1 << 0) != 0);
+                assert_eq!(ext.error_unions(), raw & (1 << 1) != 0);
+                assert_eq!(ext.records(), raw & (1 << 2) != 0);
+                assert_eq!(ext.compute(), raw & (1 << 3) != 0);
+                assert_eq!(ext.numeric(), raw & (1 << 4) != 0);
+                assert_eq!(ext.schedule(), raw & (1 << 5) != 0);
+            } else {
+                assert_eq!(Extensions::from_bits(raw), None, "upper bit {raw:#x} must be refused");
+            }
+        }
+
+        for (i, single) in Extensions::ALL.into_iter().enumerate() {
+            assert_eq!(single.bits(), 1u8 << i);
+            assert!(!single.is_none());
+            assert_eq!(single.with(Extensions::NONE), single);
+            assert_eq!(single.with(single), single);
+        }
+    }
+
+    /// A Rust edition is no blaze edition and no error; a `blaze-` value blaze does not know
+    /// is an error that names it and what is known.
+    #[test]
+    fn a_manifest_value_is_a_blaze_edition_a_rust_one_or_an_error() {
+        for rust in ["2015", "2018", "2021", "2024", "future", ""] {
+            assert_eq!(BlazeEdition::of_manifest(rust), Ok(None), "{rust}");
+            assert_eq!(BlazeEdition::from_manifest(rust), Ok(None), "{rust}");
+        }
+        assert_eq!(&*said(format_args!("{KnownBlazeEditions}")), "`blaze-2026.11`, `blaze-2027`");
+        for unknown in ["blaze-", "blaze-2024", "blaze-2026.12", "blaze-2026.11 ", "blaze-2028"] {
+            assert_eq!(BlazeEdition::of_manifest(unknown), Err(NoEdition::UnknownBlaze), "{unknown}");
+            assert_eq!(PackageEdition::of_manifest(unknown), Err(NoEdition::UnknownBlaze), "{unknown}");
+            // The deprecated form, while blaze-new calls it.
+            let refused = BlazeEdition::from_manifest(unknown).unwrap_err();
+            assert_eq!(refused.written, unknown);
+            let text = said(format_args!("{refused}"));
+            assert!(
+                text.contains(unknown) && text.contains("`blaze-2026.11`") && text.contains("`blaze-2027`"),
+                "{text}"
+            );
+        }
+        assert_eq!(PackageEdition::of_manifest("2019"), Err(NoEdition::Unknown));
+        assert_eq!("2019".parse::<Edition>(), Err(ParseEditionError(())));
+        assert_eq!("2021".parse::<Edition>(), Ok(Edition::Edition2021));
+        assert_eq!(BlazeEdition::from_version("blaze-2026.11"), None, "the attribute says the version alone");
+        assert_eq!(BlazeEdition::from_version("blaze-2027"), None, "the attribute says the version alone");
+    }
+}

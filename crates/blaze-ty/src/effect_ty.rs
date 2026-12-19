@@ -1,0 +1,1274 @@
+//! First-Class Function-Type Effects & Effect Polymorphism (`blaze-ty::effect_ty`).
+//!
+//! Promotes Blaze's positive effect lists (`expect(panic, alloc, block, diverge)`,
+//! `docs/plan/design/effects.md`) from item-only attributes into the function type system so
+//! `fn()` pointers, closures, and `dyn Fn` trait objects carry exact effect sets and support
+//! higher-order effect polymorphism without degrading to "may do anything".
+//!
+//! - [`EffectSet`]: 8-bit exact bitset
+//!   (`PANIC | ALLOC | BLOCK | DIVERGE | STATE | SUSPEND | DEVICE | CONVERGENT`),
+//!   packed into bits `10..19` of [`crate::FnHeader`] with zero size or ABI overhead
+//!   (`FnHeader::RUST` stays `0`). `state` is the fifth word (docs/plan/design/effect-check.md):
+//!   the function reads or writes mutable state it was not handed exclusively, decided on the body
+//!   by one primitive (a shared pointer made mutable: what `UnsafeCell::get` is), a mutable or
+//!   interior-mutable `static`, a thread-local, or a pointer made from an integer. A memo's
+//!   compute must not have it. `suspend` is the sixth (D234): the function may suspend to a
+//!   lexical effect handler / sans-IO driver. `device` (bit 6) marks GPU device execution, which
+//!   forbids host `alloc`/`block`/`suspend`. `convergent` (bit 7) marks operations requiring
+//!   uniform control flow at call sites (barriers, subgroup ops, fragment derivatives, implicit-LOD
+//!   texture sampling) and propagates up the call graph.
+//! - **Effect subtyping**: `e1 ⊆ e2` lets a purer `fn() expect()` coerce to `fn() expect(alloc)` or
+//!   `fn() expect(suspend)`, and rejects passing a suspending or allocating callback where `expect()`
+//!   is required.
+//! - **Effect polymorphism**: [`EffectRow`] and multi-variable [`EffectRowSet`] model
+//!   `expect(base | e1 | e2)` on higher-order functions and trait methods
+//!   (`fn map<F: Fn(A) -> B expect(e)>(f: F) expect(e)`), removing `sync`/`async` function coloring
+//!   across `bstd`.
+//! - **Tail-resumptive specialization**: [`LoweringMode`] elides coroutine state-machine overhead
+//!   (`PlainFn`) whenever an instantiated effect set omits `SUSPEND`, lowering to
+//!   `MachineCoroutine` only when `SUSPEND` is present.
+
+use core::cmp::Ordering;
+use core::fmt;
+
+use blaze_int::Cast;
+
+use crate::tys::FnHeader;
+
+/// 10-bit exact effect set for Blaze functions, fn pointers, and `dyn Fn` trait objects.
+///
+/// Bits `0..=5` are host computational effects (`PANIC`, `ALLOC`, `BLOCK`, `DIVERGE`, `STATE`,
+/// `SUSPEND`), bits `6..=7` are GPU device markers (`DEVICE`, `CONVERGENT`), and bits `8..=9`
+/// are capability-effect domains (`FS`, `NET`) bridged directly to `blaze-cap::CapabilityPolicy`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug)]
+pub struct EffectSet(u16);
+
+/// How many effect words there are: the bits of an [`EffectSet`], in [`EffectSet::WORDS`] order.
+pub const EFFECT_BITS: usize = 10;
+
+impl EffectSet {
+    /// No effects (`expect()` / `pure fn` / `! {}`): non-panicking, non-allocating, non-blocking,
+    /// terminating, touching no state it was not handed exclusively, non-suspending, non-device,
+    /// non-convergent, zero filesystem capability, and zero network capability.
+    pub const PURE: EffectSet = EffectSet(0);
+    /// May panic or abort (`panic`).
+    pub const PANIC: EffectSet = EffectSet(1 << 0);
+    /// May call the global allocator (`alloc`).
+    pub const ALLOC: EffectSet = EffectSet(1 << 1);
+    /// May block the current thread (`block`).
+    pub const BLOCK: EffectSet = EffectSet(1 << 2);
+    /// May not return: unbounded loop or recursion (`diverge`).
+    pub const DIVERGE: EffectSet = EffectSet(1 << 3);
+    /// May read or write mutable state it was not handed exclusively (`state`): memory behind a
+    /// shared reference made mutable (`Cell`, `RefCell`, atomics, locks: every one is
+    /// `UnsafeCell`), a `static mut` or interior-mutable `static`, a thread-local, or memory at
+    /// an address made from an integer. Writing through a `&mut` parameter, or through memory
+    /// the function owns, is not it: the signature says so.
+    pub const STATE: EffectSet = EffectSet(1 << 4);
+    /// May suspend to a lexical algebraic effect handler / sans-IO driver (`suspend`).
+    pub const SUSPEND: EffectSet = EffectSet(1 << 5);
+    /// Executes on a GPU device (`device`): forbids host `alloc`, `block`, `suspend`, `fs`, `net`,
+    /// host thread-locals/`static mut`, and unwinding.
+    pub const DEVICE: EffectSet = EffectSet(1 << 6);
+    /// Requires uniform control flow at every call site (`convergent`): workgroup barriers,
+    /// subgroup ops, fragment derivatives, implicit-LOD texture sampling. Propagates up the call
+    /// graph (`callee ⊆ caller`).
+    pub const CONVERGENT: EffectSet = EffectSet(1 << 7);
+    /// Exercises filesystem capability (`fs`): opening, reading, writing, or mutating host files
+    /// and directories; bridged directly to `blaze-cap` filesystem rules.
+    pub const FS: EffectSet = EffectSet(1 << 8);
+    /// Exercises network capability (`net`): sockets, DNS, HTTP, and remote endpoints; bridged
+    /// directly to `blaze-cap` network rules.
+    pub const NET: EffectSet = EffectSet(1 << 9);
+    /// Unmarked host Rust `fn()` default: every host effect (`panic | alloc | block | diverge |
+    /// state | suspend | fs | net`), excluding `device` and `convergent` so unmarked host code
+    /// cannot accidentally claim GPU device execution or require convergent call sites.
+    pub const HOST_ALL: EffectSet = EffectSet(0b11_0011_1111);
+    /// Host-only effects forbidden inside `device` execution (`alloc | block | suspend | fs | net`).
+    pub const DEVICE_FORBIDDEN: EffectSet =
+        EffectSet(Self::ALLOC.0 | Self::BLOCK.0 | Self::SUSPEND.0 | Self::FS.0 | Self::NET.0);
+    /// Host-domain effects permitted on a GPU/compute device in strict no-panic mode (`expect()`).
+    pub const DEVICE_STRICT: EffectSet = EffectSet::PURE;
+    /// Host-domain effects permitted on a GPU/compute device in trap-on-panic mode
+    /// (`expect(panic)`).
+    pub const DEVICE_TRAPPING: EffectSet = EffectSet::PANIC;
+    /// All 10 effect bits (`0x03ff`), spanning both host effects ([`Self::HOST_ALL`]) and GPU
+    /// device effects (`DEVICE | CONVERGENT`).
+    ///
+    /// Strictly for bitmask-domain invariants and property tests covering every bit of the packed
+    /// 10-bit set. Host semantics must always use [`Self::HOST_ALL`] so `DEVICE | CONVERGENT` is
+    /// never silently injected into host code.
+    pub const ALL_HOST_AND_DEVICE: EffectSet = EffectSet(0x03ff);
+    /// What legacy `#[blaze::pure]` allows (on a fn item, in a `Fn*` bound, a fn pointer or a
+    /// `dyn Fn` type): `panic`, `alloc` and `diverge`, never `state`, `block`, `suspend`, `fs`,
+    /// or `net` (D227). Strict `pure fn` (`sig::PURE` / `! {}`) requires [`EffectSet::PURE`] (`∅`).
+    pub const PURE_BOUND: EffectSet = EffectSet(0b00_0000_1011);
+
+    /// Each word with its bit, in bit order: the one table words are read and written by.
+    pub const WORDS: [(&'static str, EffectSet); EFFECT_BITS] = [
+        ("panic", Self::PANIC),
+        ("alloc", Self::ALLOC),
+        ("block", Self::BLOCK),
+        ("diverge", Self::DIVERGE),
+        ("state", Self::STATE),
+        ("suspend", Self::SUSPEND),
+        ("device", Self::DEVICE),
+        ("convergent", Self::CONVERGENT),
+        ("fs", Self::FS),
+        ("net", Self::NET),
+    ];
+
+    /// Constructs an [`EffectSet`] from its 10 bits.
+    #[inline]
+    pub const fn from_bits(bits: u16) -> EffectSet {
+        EffectSet(bits & Self::ALL_HOST_AND_DEVICE.0)
+    }
+
+    /// Raw 10-bit mask (`0..=1023`).
+    #[inline]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// The one-word set of bit `index` (`0..EFFECT_BITS`, [`Self::WORDS`] order); `None` past it.
+    #[inline]
+    pub const fn bit(index: usize) -> Option<EffectSet> {
+        if index < EFFECT_BITS { Some(Self::WORDS[index].1) } else { None }
+    }
+
+    /// The lowest word of this set, as its [`Self::WORDS`] index; `None` for the empty set.
+    #[inline]
+    pub const fn first(self) -> Option<usize> {
+        if self.0 == 0 { None } else { Some(Cast::<u32, usize>::widen(self.0.trailing_zeros())) }
+    }
+
+    /// Parses one Blaze effect keyword (`"panic"`, `"alloc"`, `"block"`, `"diverge"`, `"state"`,
+    /// `"suspend"`, `"device"`, `"convergent"`, `"fs"`, `"net"`).
+    pub fn from_word(word: &str) -> Option<EffectSet> {
+        Self::WORDS.iter().find(|(w, _)| *w == word).map(|(_, set)| *set)
+    }
+
+    /// Parses one effect-row entry in either PascalCase (`! {Alloc, Fs, Net, Panic}`) or
+    /// lowercase (`alloc`, `fs`, `net`, `panic`) spelling.
+    pub fn from_row_word(word: &str) -> Option<EffectSet> {
+        match word {
+            "panic" | "Panic" => Some(Self::PANIC),
+            "alloc" | "Alloc" => Some(Self::ALLOC),
+            "block" | "Block" => Some(Self::BLOCK),
+            "diverge" | "Diverge" => Some(Self::DIVERGE),
+            "state" | "State" => Some(Self::STATE),
+            "suspend" | "Suspend" => Some(Self::SUSPEND),
+            "device" | "Device" => Some(Self::DEVICE),
+            "convergent" | "Convergent" => Some(Self::CONVERGENT),
+            "fs" | "Fs" => Some(Self::FS),
+            "net" | "Net" => Some(Self::NET),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` iff this set has no effects (`expect()`).
+    #[inline]
+    pub const fn is_pure(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` iff every bit of `flag` is present in `self`.
+    #[inline]
+    pub const fn contains(self, flag: EffectSet) -> bool {
+        (self.0 & flag.0) == flag.0
+    }
+
+    /// Returns the host-only effects (`alloc | block | suspend`) forbidden when `DEVICE` is set,
+    /// or [`EffectSet::PURE`] when `DEVICE` is not set or no forbidden bits are present.
+    #[inline]
+    pub const fn device_violations(self) -> EffectSet {
+        if self.contains(Self::DEVICE) { self.intersection(Self::DEVICE_FORBIDDEN) } else { Self::PURE }
+    }
+
+    /// Returns `true` iff `self` contains no effects forbidden for GPU/compute device execution
+    /// under `mode` (see [`check_device_eligible`]).
+    #[inline]
+    pub const fn is_device_eligible(self, mode: DeviceMode) -> bool {
+        matches!(check_device_eligible(self, mode), Ok(_))
+    }
+
+    /// Set union (`self ∪ other`).
+    #[inline]
+    pub const fn union(self, other: EffectSet) -> EffectSet {
+        EffectSet(self.0 | other.0)
+    }
+
+    /// Set intersection (`self ∩ other`).
+    #[inline]
+    pub const fn intersection(self, other: EffectSet) -> EffectSet {
+        EffectSet(self.0 & other.0)
+    }
+
+    /// Set difference (`self \ other`): bits in `self` not in `other`.
+    #[inline]
+    pub const fn difference(self, other: EffectSet) -> EffectSet {
+        EffectSet(self.0 & !other.0)
+    }
+
+    /// Effect subtyping (`self ⊆ allowed`): a function with `self` may be called or coerced where
+    /// `allowed` is permitted.
+    #[inline]
+    pub const fn is_subset_of(self, allowed: EffectSet) -> bool {
+        (self.0 & !allowed.0) == 0
+    }
+
+    /// Emits the canonical text spelling (`expect()`, `expect(panic, alloc)`, ...) in
+    /// [`Self::WORDS`] order into a string-piece sink without allocating.
+    pub fn emit_canonical(self, mut emit: impl FnMut(&str)) {
+        emit("expect(");
+        let mut first = true;
+        for (word, one) in Self::WORDS {
+            if self.contains(one) {
+                if !first {
+                    emit(", ");
+                }
+                emit(word);
+                first = false;
+            }
+        }
+        emit(")");
+    }
+
+    /// Writes the canonical text spelling (`expect()`, `expect(panic, alloc)`, ...) in
+    /// [`Self::WORDS`] order to `f`.
+    pub fn write_canonical(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("expect(")?;
+        let mut first = true;
+        for (word, one) in Self::WORDS {
+            if self.contains(one) {
+                if !first {
+                    f.write_str(", ")?;
+                }
+                f.write_str(word)?;
+                first = false;
+            }
+        }
+        f.write_str(")")
+    }
+}
+
+impl fmt::Display for EffectSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_canonical(f)
+    }
+}
+
+/// Polymorphic effect variable (`e`) on a higher-order function or trait signature.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct EffectVar(pub u32);
+
+/// An effect row on a function signature or callback bound: either a concrete [`EffectSet`] or a
+/// polymorphic row `base | var` (`fn map<F: Fn(A) -> B expect(e)>(f: F) expect(alloc | e)`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum EffectRow {
+    /// Fixed concrete effect set (`expect(alloc)`).
+    Concrete(EffectSet),
+    /// Polymorphic row: fixed `base` effects plus caller-supplied effect variable `var`.
+    Poly { base: EffectSet, var: EffectVar },
+}
+
+impl EffectRow {
+    /// Pure concrete row (`expect()`).
+    pub const PURE: EffectRow = EffectRow::Concrete(EffectSet::PURE);
+
+    /// Fixed concrete row.
+    #[inline]
+    pub const fn concrete(set: EffectSet) -> Self {
+        Self::Concrete(set)
+    }
+
+    /// Polymorphic row `base | var`.
+    #[inline]
+    pub const fn poly(base: EffectSet, var: EffectVar) -> Self {
+        Self::Poly { base, var }
+    }
+
+    /// Fixed base effects always present regardless of variable instantiation.
+    #[inline]
+    pub const fn base(self) -> EffectSet {
+        match self {
+            Self::Concrete(s) | Self::Poly { base: s, .. } => s,
+        }
+    }
+
+    /// Instantiates `var` with `arg` to produce a concrete [`EffectSet`].
+    #[inline]
+    pub const fn instantiate(self, target: EffectVar, arg: EffectSet) -> Self {
+        match self {
+            Self::Concrete(s) => Self::Concrete(s),
+            Self::Poly { base, var } if var.0 == target.0 => Self::Concrete(base.union(arg)),
+            other => other,
+        }
+    }
+
+    /// Resolves this row to a concrete [`EffectSet`] given a binding for any effect variable.
+    #[inline]
+    pub fn resolve(self, lookup: impl FnOnce(EffectVar) -> EffectSet) -> EffectSet {
+        match self {
+            Self::Concrete(s) => s,
+            Self::Poly { base, var } => base.union(lookup(var)),
+        }
+    }
+
+    /// Checks whether `self` is guaranteed to be a sub-effect of `allowed` for all instantiations
+    /// of any free effect variables.
+    #[inline]
+    pub const fn is_subrow_of(self, allowed: EffectRow) -> bool {
+        match (self, allowed) {
+            (Self::Concrete(a), Self::Concrete(b)) => a.is_subset_of(b),
+            (Self::Concrete(a), Self::Poly { base, .. }) => a.is_subset_of(base),
+            (Self::Poly { base: a, var: va }, Self::Poly { base: b, var: vb }) => {
+                va.0 == vb.0 && a.is_subset_of(b)
+            }
+            (Self::Poly { .. }, Self::Concrete(b)) => b.bits() == EffectSet::ALL_HOST_AND_DEVICE.bits(),
+        }
+    }
+
+    /// Determines the lowering mode if already fixed by `self`:
+    /// - `Some(LoweringMode::MachineCoroutine)` when `SUSPEND` is already in `base` (monotone:
+    ///   instantiation can only add effects, never remove `SUSPEND`),
+    /// - `Some(LoweringMode::PlainFn)` when concrete without `SUSPEND`,
+    /// - `None` when still polymorphic over an uninstantiated variable without `SUSPEND` in `base`.
+    #[inline]
+    pub const fn lowering_mode(&self) -> Option<LoweringMode> {
+        match *self {
+            Self::Concrete(set) => Some(LoweringMode::for_effects(set)),
+            Self::Poly { base, .. } => {
+                if base.contains(EffectSet::SUSPEND) {
+                    Some(LoweringMode::MachineCoroutine)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Determines GPU/compute device eligibility if already fixed by `self`:
+    /// - `Some(true)` when concrete and eligible under `mode`,
+    /// - `Some(false)` when concrete and ineligible, OR when polymorphic with an ineligible `base`
+    ///   (monotone: instantiating `var` can only add effects, never remove a forbidden base effect),
+    /// - `None` when still polymorphic over an uninstantiated variable whose `base` is eligible.
+    #[inline]
+    pub const fn is_device_eligible(self, mode: DeviceMode) -> Option<bool> {
+        match self {
+            Self::Concrete(set) => Some(set.is_device_eligible(mode)),
+            Self::Poly { base, .. } => {
+                if base.is_device_eligible(mode) {
+                    None
+                } else {
+                    Some(false)
+                }
+            }
+        }
+    }
+}
+
+/// Monomorphization lowering strategy chosen from an instantiated effect set.
+///
+/// Higher-order functions whose instantiated effect set omits [`EffectSet::SUSPEND`] compile to a
+/// plain direct function (`PlainFn`) with zero coroutine state-enum overhead; only instantiations
+/// carrying `SUSPEND` lower to a resumable `blaze-machine` coroutine.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum LoweringMode {
+    /// Direct non-suspending function: zero coroutine state-machine overhead.
+    PlainFn,
+    /// Resumable coroutine lowered through `blaze-machine` because execution may `suspend`.
+    MachineCoroutine,
+}
+
+impl LoweringMode {
+    /// Selects [`LoweringMode::PlainFn`] when `!set.contains(EffectSet::SUSPEND)` and
+    /// [`LoweringMode::MachineCoroutine`] when `set.contains(EffectSet::SUSPEND)`.
+    #[inline]
+    pub const fn for_effects(set: EffectSet) -> Self {
+        if set.contains(EffectSet::SUSPEND) {
+            Self::MachineCoroutine
+        } else {
+            Self::PlainFn
+        }
+    }
+}
+
+/// Maximum distinct effect variables tracked inline in an [`EffectRowSet`] (zero heap allocation).
+pub const MAX_ROW_VARS: usize = 4;
+
+/// Multi-variable polymorphic effect row (`base | e1 | e2 | ...`) stored inline with zero heap
+/// allocation (`#![no_std]`).
+///
+/// Active variables occupy `vars[..var_count]` in strictly ascending [`EffectVar`] order, with
+/// unused trailing slots zeroed (`EffectVar(0)`), so equality and hashing are canonical and
+/// independent of union or instantiation order.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct EffectRowSet {
+    vars: [EffectVar; MAX_ROW_VARS],
+    var_count: u8,
+    base: EffectSet,
+}
+
+impl EffectRowSet {
+    /// Pure concrete row set (`expect()`).
+    pub const PURE: EffectRowSet = Self::concrete(EffectSet::PURE);
+
+    /// Fixed concrete row set with no polymorphic effect variables.
+    #[inline]
+    pub const fn concrete(base: EffectSet) -> Self {
+        Self { vars: [EffectVar(0); MAX_ROW_VARS], var_count: 0, base }
+    }
+
+    /// Lifts a single-variable [`EffectRow`] into an [`EffectRowSet`].
+    #[inline]
+    pub const fn from_row(row: EffectRow) -> Self {
+        match row {
+            EffectRow::Concrete(base) => Self::concrete(base),
+            EffectRow::Poly { base, var } => Self::poly(base, var),
+        }
+    }
+
+    /// Single-variable polymorphic row set `base | var`.
+    #[inline]
+    pub const fn poly(base: EffectSet, var: EffectVar) -> Self {
+        let mut vars = [EffectVar(0); MAX_ROW_VARS];
+        vars[0] = var;
+        Self { vars, var_count: 1, base }
+    }
+
+    /// Fixed base effects always present regardless of variable instantiation.
+    #[inline]
+    pub const fn base(self) -> EffectSet {
+        self.base
+    }
+
+    /// Active unbound effect variables in canonical ascending order.
+    #[inline]
+    pub fn vars(&self) -> &[EffectVar] {
+        self.vars.get(..usize::from(self.var_count)).unwrap_or(&[])
+    }
+
+    /// Number of active unbound effect variables.
+    #[inline]
+    pub fn var_count(self) -> usize {
+        usize::from(self.var_count)
+    }
+
+    /// Combines two polymorphic effect rows (`self ∪ other`), deduplicating shared [`EffectVar`]s.
+    ///
+    /// Returns [`EffectPolyError::TooManyEffectVars`] if the union would hold more than
+    /// [`MAX_ROW_VARS`] distinct unbound effect variables.
+    pub fn union(self, other: EffectRowSet) -> Result<EffectRowSet, EffectPolyError> {
+        let a = self.vars();
+        let b = other.vars();
+        let mut out = [EffectVar(0); MAX_ROW_VARS];
+        let mut out_len = 0usize;
+        let mut i = 0usize;
+        let mut j = 0usize;
+
+        while i < a.len() || j < b.len() {
+            let next = match (a.get(i), b.get(j)) {
+                (Some(&va), Some(&vb)) => match va.cmp(&vb) {
+                    Ordering::Less => {
+                        i += 1;
+                        va
+                    }
+                    Ordering::Greater => {
+                        j += 1;
+                        vb
+                    }
+                    Ordering::Equal => {
+                        i += 1;
+                        j += 1;
+                        va
+                    }
+                },
+                (Some(&va), None) => {
+                    i += 1;
+                    va
+                }
+                (None, Some(&vb)) => {
+                    j += 1;
+                    vb
+                }
+                (None, None) => break,
+            };
+            let Some(slot) = out.get_mut(out_len) else {
+                return Err(EffectPolyError::TooManyEffectVars { max: MAX_ROW_VARS });
+            };
+            *slot = next;
+            out_len += 1;
+        }
+
+        let var_count = u8::try_from(out_len).unwrap_or(u8::MAX);
+        Ok(Self { vars: out, var_count, base: self.base.union(other.base) })
+    }
+
+    /// Instantiates a single effect variable `var` with concrete effects `arg`.
+    #[inline]
+    pub fn instantiate_one(self, var: EffectVar, arg: EffectSet) -> EffectRowSet {
+        self.instantiate_all(|v| if v == var { Some(arg) } else { None })
+    }
+
+    /// Instantiates every effect variable for which `lookup` returns `Some(arg)`, merging its
+    /// concrete effects into `base` and preserving any remaining unbound variables.
+    pub fn instantiate_all(self, lookup: impl Fn(EffectVar) -> Option<EffectSet>) -> EffectRowSet {
+        let mut base = self.base;
+        let mut out = [EffectVar(0); MAX_ROW_VARS];
+        let mut out_len = 0usize;
+        for &v in self.vars() {
+            if let Some(arg) = lookup(v) {
+                base = base.union(arg);
+            } else if let Some(slot) = out.get_mut(out_len) {
+                *slot = v;
+                out_len += 1;
+            }
+        }
+        let var_count = u8::try_from(out_len).unwrap_or(u8::MAX);
+        Self { vars: out, var_count, base }
+    }
+
+    /// Returns the concrete [`EffectSet`] iff no unbound effect variables remain (`var_count == 0`).
+    #[inline]
+    pub const fn as_concrete(self) -> Option<EffectSet> {
+        if self.var_count == 0 {
+            Some(self.base)
+        } else {
+            None
+        }
+    }
+
+    /// Returns `true` if `SUSPEND` is already in `base` or an unbound effect variable may later be
+    /// instantiated with `SUSPEND`.
+    #[inline]
+    pub const fn may_suspend(self) -> bool {
+        self.base.contains(EffectSet::SUSPEND) || self.var_count > 0
+    }
+
+    /// Determines the lowering mode if already fixed by `self`:
+    /// - `Some(LoweringMode::MachineCoroutine)` when `SUSPEND` is already in `base`,
+    /// - `Some(LoweringMode::PlainFn)` when concrete (`var_count == 0`) without `SUSPEND`,
+    /// - `None` when still polymorphic over an uninstantiated variable without `SUSPEND` in `base`.
+    #[inline]
+    pub const fn lowering_mode(&self) -> Option<LoweringMode> {
+        if self.base.contains(EffectSet::SUSPEND) {
+            Some(LoweringMode::MachineCoroutine)
+        } else if self.var_count == 0 {
+            Some(LoweringMode::PlainFn)
+        } else {
+            None
+        }
+    }
+}
+
+impl From<EffectRow> for EffectRowSet {
+    #[inline]
+    fn from(row: EffectRow) -> Self {
+        Self::from_row(row)
+    }
+}
+
+impl From<EffectSet> for EffectRowSet {
+    #[inline]
+    fn from(set: EffectSet) -> Self {
+        Self::concrete(set)
+    }
+}
+
+/// Errors produced by effect-polymorphic call specialization, multi-variable row unions, and
+/// `dyn Fn` object-safety checking.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EffectPolyError {
+    /// Instantiated call or callback requires effects outside the caller's allowed `expect(..)` set.
+    EffectExceedsAllowed { required: EffectSet, allowed: EffectSet },
+    /// Suspending callbacks (`expect(suspend)`) cannot be erased behind unboxed `dyn Fn`; they
+    /// must be statically monomorphized so `blaze-machine` can build their state machine.
+    SuspendBehindDyn { callback_effects: EffectSet },
+    /// A polymorphic effect variable remained unbound when specializing a call site.
+    UnboundEffectVar(EffectVar),
+    /// Combining polymorphic rows exceeded the inline capacity [`MAX_ROW_VARS`].
+    TooManyEffectVars { max: usize },
+}
+
+impl fmt::Display for EffectPolyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            EffectPolyError::EffectExceedsAllowed { required, allowed } => {
+                write!(f, "effect set '{required}' exceeds caller allowance '{allowed}'")
+            }
+            EffectPolyError::SuspendBehindDyn { callback_effects } => {
+                write!(
+                    f,
+                    "cannot coerce suspending callback '{callback_effects}' to `dyn Fn`: `suspend` requires static monomorphization"
+                )
+            }
+            EffectPolyError::UnboundEffectVar(EffectVar(id)) => {
+                write!(f, "unbound polymorphic effect variable `e{id}` at call site")
+            }
+            EffectPolyError::TooManyEffectVars { max } => {
+                write!(f, "polymorphic effect row exceeds inline capacity of {max} distinct effect variables")
+            }
+        }
+    }
+}
+
+/// Object-safety and effect-subtyping check for coercing a closure or function with `callback`
+/// effects into a `dyn Fn(...) expect(allowed)` trait object.
+///
+/// Suspending callbacks (`EffectSet::SUSPEND`) cannot be erased behind unboxed `dyn Fn` because
+/// coroutine lowering requires static monomorphization; they are refused with
+/// [`EffectPolyError::SuspendBehindDyn`]. Non-suspending callbacks must satisfy
+/// `callback ⊆ allowed`.
+pub const fn check_dyn_fn_effects(callback: EffectSet, allowed: EffectSet) -> Result<(), EffectPolyError> {
+    if callback.contains(EffectSet::SUSPEND) {
+        return Err(EffectPolyError::SuspendBehindDyn { callback_effects: callback });
+    }
+    if !callback.is_subset_of(allowed) {
+        return Err(EffectPolyError::EffectExceedsAllowed { required: callback, allowed });
+    }
+    Ok(())
+}
+
+/// Instantiates a polymorphic callee's [`EffectRowSet`] at a call site using `bindings`, verifies
+/// that no unbound effect variables remain and that `instantiated ⊆ caller_allowed`, and returns
+/// the concrete instantiated [`EffectSet`] together with its specialized [`LoweringMode`].
+pub fn specialize_call(
+    sig_row: EffectRowSet,
+    bindings: &[(EffectVar, EffectSet)],
+    caller_allowed: EffectSet,
+) -> Result<(EffectSet, LoweringMode), EffectPolyError> {
+    let resolved = sig_row.instantiate_all(|var| {
+        let mut combined: Option<EffectSet> = None;
+        for &(bound_var, eff) in bindings {
+            if bound_var == var {
+                combined = Some(combined.map_or(eff, |acc| acc.union(eff)));
+            }
+        }
+        combined
+    });
+
+    if let Some(&unbound) = resolved.vars().first() {
+        return Err(EffectPolyError::UnboundEffectVar(unbound));
+    }
+
+    let instantiated = resolved.base();
+    if !instantiated.is_subset_of(caller_allowed) {
+        return Err(EffectPolyError::EffectExceedsAllowed { required: instantiated, allowed: caller_allowed });
+    }
+
+    Ok((instantiated, LoweringMode::for_effects(instantiated)))
+}
+
+/// Instantiates and checks a single-callback higher-order call (`EffectRow`) with `callback_effects`
+/// against `caller_allowed`, returning the concrete [`EffectSet`] and specialized [`LoweringMode`].
+pub fn check_higher_order_call(
+    sig_row: EffectRow,
+    callback_effects: EffectSet,
+    caller_allowed: EffectSet,
+) -> Result<(EffectSet, LoweringMode), EffectPolyError> {
+    match sig_row {
+        EffectRow::Concrete(base) => specialize_call(EffectRowSet::concrete(base), &[], caller_allowed),
+        EffectRow::Poly { base, var } => {
+            specialize_call(EffectRowSet::poly(base, var), &[(var, callback_effects)], caller_allowed)
+        }
+    }
+}
+
+/// Errors produced by exact effect checking and function-pointer / `dyn Fn` effect subtyping.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EffectError {
+    /// Body or callee performs effects missing from the declared `expect(..)` list.
+    UndeclaredEffects { missing: EffectSet },
+    /// Declared `expect(..)` list names effects the body is proved not to perform (stale mark).
+    UnfulfilledEffects { extra: EffectSet },
+    /// Coercing a `fn(...)` pointer or `dyn Fn` would drop required effect guarantees.
+    FnPtrEffectMismatch { expected: EffectSet, found: EffectSet },
+    /// Function pointer ABI, safety, or C-variadic flag disagrees.
+    FnHeaderIncompatible,
+}
+
+impl fmt::Display for EffectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            EffectError::UndeclaredEffects { missing } => {
+                write!(f, "undeclared effects: add '{missing}' to `expect(..)` or handle them")
+            }
+            EffectError::UnfulfilledEffects { extra } => {
+                write!(f, "unfulfilled effects '{extra}': remove them from `expect(..)`")
+            }
+            EffectError::FnPtrEffectMismatch { expected, found } => {
+                write!(f, "function type effect mismatch: expected subset of '{expected}', found '{found}'")
+            }
+            EffectError::FnHeaderIncompatible => {
+                write!(f, "incompatible function pointer header (ABI, safety, or variadics)")
+            }
+        }
+    }
+}
+
+/// Enforces Blaze's exact positive-list rule on a function's own `expect(..)` declaration:
+/// every actual effect must be declared, and every declared effect must actually occur.
+pub const fn check_exact_effects(declared: EffectSet, actual: EffectSet) -> Result<(), EffectError> {
+    let missing = actual.difference(declared);
+    if !missing.is_pure() {
+        return Err(EffectError::UndeclaredEffects { missing });
+    }
+    let extra = declared.difference(actual);
+    if !extra.is_pure() {
+        return Err(EffectError::UnfulfilledEffects { extra });
+    }
+    Ok(())
+}
+
+/// Checks whether a function pointer with header `src` can coerce to a function pointer with header
+/// `dst`: ABI/variadics/bound_vars must match, safe may coerce to unsafe, and `src`'s effects must
+/// be a subset of `dst`'s allowed effects (`fn() expect() <: fn() expect(alloc)`).
+pub const fn fn_ptr_coerces(src: FnHeader, dst: FnHeader) -> Result<(), EffectError> {
+    if src.abi() != dst.abi()
+        || src.c_variadic() != dst.c_variadic()
+        || src.bound_vars() != dst.bound_vars()
+        || (src.is_unsafe() && !dst.is_unsafe())
+    {
+        return Err(EffectError::FnHeaderIncompatible);
+    }
+    let src_eff = src.effective_effects();
+    let dst_eff = dst.effective_effects();
+    if !src_eff.is_subset_of(dst_eff) {
+        return Err(EffectError::FnPtrEffectMismatch { expected: dst_eff, found: src_eff });
+    }
+    Ok(())
+}
+
+/// GPU/compute device execution mode governing which effects are permitted inside a device kernel
+/// or device-callable function.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum DeviceMode {
+    /// Strict no-panic device execution: only [`EffectSet::DEVICE_STRICT`] (`PURE`) plus GPU
+    /// domain markers (`DEVICE`, `CONVERGENT`) are permitted.
+    StrictNoPanic = 0,
+    /// Trapping device execution: panics lower to a device trap/abort
+    /// ([`EffectSet::DEVICE_TRAPPING`], i.e. `PANIC`, plus `DEVICE` and `CONVERGENT`); host
+    /// allocation, blocking, divergence, shared mutable host state, and suspension remain
+    /// forbidden.
+    TrapOnPanic = 1,
+}
+
+impl DeviceMode {
+    /// Host-domain effect budget permitted by this device mode (`DEVICE_STRICT` or
+    /// `DEVICE_TRAPPING`).
+    #[inline]
+    pub const fn allowed_effects(self) -> EffectSet {
+        match self {
+            Self::StrictNoPanic => EffectSet::DEVICE_STRICT,
+            Self::TrapOnPanic => EffectSet::DEVICE_TRAPPING,
+        }
+    }
+
+    /// Canonical display label for diagnostics.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StrictNoPanic => "strict-no-panic",
+            Self::TrapOnPanic => "trap-on-panic",
+        }
+    }
+}
+
+impl fmt::Display for DeviceMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Reason why an [`EffectSet`] cannot be lowered for GPU/compute device execution under a given
+/// [`DeviceMode`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DeviceIneligibleReason {
+    /// The device execution mode that rejected the function.
+    pub mode: DeviceMode,
+    /// Non-empty set of effects present in the function that are forbidden in `mode`.
+    pub forbidden: EffectSet,
+}
+
+impl DeviceIneligibleReason {
+    /// The device mode that was checked.
+    #[inline]
+    pub const fn mode(self) -> DeviceMode {
+        self.mode
+    }
+
+    /// The non-empty subset of forbidden effects.
+    #[inline]
+    pub const fn forbidden(self) -> EffectSet {
+        self.forbidden
+    }
+
+    /// Returns `true` iff the only violation was `PANIC` in [`DeviceMode::StrictNoPanic`] (i.e.
+    /// the function would be eligible under [`DeviceMode::TrapOnPanic`]).
+    #[inline]
+    pub const fn is_panic_only_in_strict(self) -> bool {
+        matches!(self.mode, DeviceMode::StrictNoPanic)
+            && self.forbidden.bits() == EffectSet::PANIC.bits()
+    }
+}
+
+impl fmt::Display for DeviceIneligibleReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_panic_only_in_strict() {
+            write!(
+                f,
+                "effect '{}' is ineligible for {} device execution (panic forbidden in strict mode)",
+                self.forbidden, self.mode
+            )
+        } else {
+            write!(
+                f,
+                "effects '{}' are ineligible for {} device execution",
+                self.forbidden, self.mode
+            )
+        }
+    }
+}
+
+/// Proof token witnessing that a function's [`EffectSet`] has passed [`check_device_eligible`] for
+/// a specific [`DeviceMode`] (`verify-once`, Rule 74).
+///
+/// The `mode` field is private so downstream device lowering passes can rely on a `DeviceProof`
+/// without re-checking effect eligibility.
+#[must_use]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DeviceProof {
+    mode: DeviceMode,
+}
+
+impl DeviceProof {
+    /// The [`DeviceMode`] for which device eligibility was proved.
+    #[inline]
+    pub const fn mode(self) -> DeviceMode {
+        self.mode
+    }
+}
+
+/// Verifies that `effects` is eligible for GPU/compute device execution under `mode`, returning a
+/// [`DeviceProof`] token on success or [`DeviceIneligibleReason`] naming every forbidden effect.
+///
+/// Permits `mode.allowed_effects()` (`PURE` for [`DeviceMode::StrictNoPanic`], `PANIC` for
+/// [`DeviceMode::TrapOnPanic`]) together with GPU domain markers ([`EffectSet::DEVICE`] and
+/// [`EffectSet::CONVERGENT`]). Forbids `ALLOC`, `BLOCK`, `DIVERGE`, `STATE`, `SUSPEND`, and (in
+/// strict mode) `PANIC`.
+#[inline]
+pub const fn check_device_eligible(
+    effects: EffectSet,
+    mode: DeviceMode,
+) -> Result<DeviceProof, DeviceIneligibleReason> {
+    let allowed = mode.allowed_effects().union(EffectSet::DEVICE).union(EffectSet::CONVERGENT);
+    let forbidden = effects.difference(allowed);
+    if forbidden.is_pure() {
+        Ok(DeviceProof { mode })
+    } else {
+        Err(DeviceIneligibleReason { mode, forbidden })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blaze_own::testing::heap;
+
+    use super::*;
+    use crate::cx::TyCx;
+    use crate::ids::{Ty, UintTy};
+    use crate::print::{DefaultNames, Out, print};
+
+    struct StrOut<'a>(blaze_own::String<blaze_own::Alloc<'a>>);
+    impl Out for StrOut<'_> {
+        fn str(&mut self, s: &str) {
+            self.0.push_str(s);
+        }
+    }
+
+    #[test]
+    fn fn_header_packs_effects_without_changing_rust_default() {
+        // Ordinary unmarked Rust fn header stays bit-identical (`0`) and defaults to HOST_ALL.
+        assert_eq!(FnHeader::RUST.0, 0);
+        assert_eq!(FnHeader::RUST.declared_effects(), None);
+        assert_eq!(FnHeader::RUST.effective_effects(), EffectSet::HOST_ALL);
+
+        // Explicit pure `expect()` packs into bits 10..19 cleanly without disturbing ABI/bound_vars.
+        let h = FnHeader::new(3, true, false, 2).with_effects(EffectSet::PURE);
+        assert_eq!(h.abi(), 3);
+        assert!(h.is_unsafe());
+        assert!(!h.c_variadic());
+        assert_eq!(h.bound_vars(), 2);
+        assert_eq!(h.declared_effects(), Some(EffectSet::PURE));
+        assert_eq!(h.effective_effects(), EffectSet::PURE);
+
+        let alloc_panic = EffectSet::ALLOC.union(EffectSet::PANIC);
+        let h2 = FnHeader::RUST.with_effects(alloc_panic);
+        assert_eq!(h2.declared_effects(), Some(alloc_panic));
+        assert_eq!(h2.effective_effects(), alloc_panic);
+    }
+
+    #[test]
+    fn fn_ptr_effect_subtyping_and_exact_check() {
+        let pure_fn = FnHeader::RUST.with_effects(EffectSet::PURE);
+        let alloc_fn = FnHeader::RUST.with_effects(EffectSet::ALLOC);
+        let all_fn = FnHeader::RUST; // unmarked host Rust `fn()`
+        let dev_fn = FnHeader::RUST.with_effects(EffectSet::DEVICE);
+        let conv_fn = FnHeader::RUST.with_effects(EffectSet::DEVICE.union(EffectSet::CONVERGENT));
+
+        // Pure coerces to alloc and to unmarked host Rust `fn()`.
+        assert!(fn_ptr_coerces(pure_fn, alloc_fn).is_ok());
+        assert!(fn_ptr_coerces(pure_fn, all_fn).is_ok());
+        assert!(fn_ptr_coerces(alloc_fn, all_fn).is_ok());
+        // Device coerces to device+convergent, never to unmarked host `fn()`.
+        assert!(fn_ptr_coerces(dev_fn, conv_fn).is_ok());
+        assert_eq!(
+            fn_ptr_coerces(dev_fn, all_fn).unwrap_err(),
+            EffectError::FnPtrEffectMismatch { expected: EffectSet::HOST_ALL, found: EffectSet::DEVICE }
+        );
+        assert_eq!(
+            fn_ptr_coerces(conv_fn, dev_fn).unwrap_err(),
+            EffectError::FnPtrEffectMismatch {
+                expected: EffectSet::DEVICE,
+                found: EffectSet::DEVICE.union(EffectSet::CONVERGENT),
+            }
+        );
+
+        // Allocating or unmarked `fn()` cannot coerce to pure `fn() expect()`.
+        assert_eq!(
+            fn_ptr_coerces(alloc_fn, pure_fn).unwrap_err(),
+            EffectError::FnPtrEffectMismatch { expected: EffectSet::PURE, found: EffectSet::ALLOC }
+        );
+        assert_eq!(
+            fn_ptr_coerces(all_fn, alloc_fn).unwrap_err(),
+            EffectError::FnPtrEffectMismatch { expected: EffectSet::ALLOC, found: EffectSet::HOST_ALL }
+        );
+
+        // Exact positive-list checking: under-declaring and stale over-declaring both fail.
+        assert!(check_exact_effects(EffectSet::ALLOC, EffectSet::ALLOC).is_ok());
+        assert_eq!(
+            check_exact_effects(EffectSet::PURE, EffectSet::PANIC).unwrap_err(),
+            EffectError::UndeclaredEffects { missing: EffectSet::PANIC }
+        );
+        assert_eq!(
+            check_exact_effects(EffectSet::PANIC.union(EffectSet::ALLOC), EffectSet::ALLOC).unwrap_err(),
+            EffectError::UnfulfilledEffects { extra: EffectSet::PANIC }
+        );
+    }
+
+    #[test]
+    fn labels_follow_the_word_table() {
+        // Every one of the 1024 sets prints its words in `WORDS` order, and each word parses back
+        // to its bit: `Display`/`write_canonical`, `emit_canonical`, and `WORDS` cannot drift apart.
+        for bits in 0u16..=EffectSet::ALL_HOST_AND_DEVICE.bits() {
+            let set = EffectSet::from_bits(bits);
+            let mut want: blaze_own::FixedString<128> = blaze_own::FixedString::new();
+            want.try_push_str("expect(").expect("fits");
+            let mut first = true;
+            for (word, one) in EffectSet::WORDS {
+                if set.contains(one) {
+                    if !first {
+                        want.try_push_str(", ").expect("fits");
+                    }
+                    want.try_push_str(word).expect("fits");
+                    first = false;
+                }
+            }
+            want.try_push(')').expect("fits");
+            let mut via_emit: blaze_own::FixedString<128> = blaze_own::FixedString::new();
+            set.emit_canonical(|s| via_emit.try_push_str(s).expect("fits"));
+            assert_eq!(via_emit.as_str(), want.as_str(), "emit_canonical bits {bits:#012b}");
+            let mut via_fmt: blaze_own::FixedString<128> = blaze_own::FixedString::new();
+            core::fmt::Write::write_fmt(&mut via_fmt, format_args!("{set}")).expect("fits");
+            assert_eq!(via_fmt.as_str(), want.as_str(), "Display bits {bits:#012b}");
+        }
+        for (word, one) in EffectSet::WORDS {
+            assert_eq!(EffectSet::from_word(word), Some(one));
+            assert_eq!(EffectSet::from_row_word(word), Some(one));
+        }
+        for (pascal, one) in [
+            ("Panic", EffectSet::PANIC),
+            ("Alloc", EffectSet::ALLOC),
+            ("Block", EffectSet::BLOCK),
+            ("Diverge", EffectSet::DIVERGE),
+            ("State", EffectSet::STATE),
+            ("Suspend", EffectSet::SUSPEND),
+            ("Device", EffectSet::DEVICE),
+            ("Convergent", EffectSet::CONVERGENT),
+            ("Fs", EffectSet::FS),
+            ("Net", EffectSet::NET),
+        ] {
+            assert_eq!(EffectSet::from_row_word(pascal), Some(one));
+        }
+        assert_eq!(EffectSet::from_word("mutate"), None);
+        assert_eq!(EffectSet::from_row_word("Mutate"), None);
+        // `pure` is every host word but `state`, `block` (D227), `suspend` (D234), `fs`, and `net`.
+        assert_eq!(
+            EffectSet::PURE_BOUND
+                .union(EffectSet::STATE)
+                .union(EffectSet::BLOCK)
+                .union(EffectSet::SUSPEND)
+                .union(EffectSet::FS)
+                .union(EffectSet::NET),
+            EffectSet::HOST_ALL
+        );
+        assert_eq!(
+            EffectSet::HOST_ALL.union(EffectSet::DEVICE).union(EffectSet::CONVERGENT),
+            EffectSet::ALL_HOST_AND_DEVICE
+        );
+        assert!(!EffectSet::PURE_BOUND.contains(EffectSet::SUSPEND));
+        assert!(!EffectSet::PURE_BOUND.contains(EffectSet::DEVICE));
+        assert!(!EffectSet::PURE_BOUND.contains(EffectSet::CONVERGENT));
+        assert!(!EffectSet::PURE_BOUND.contains(EffectSet::FS));
+        assert!(!EffectSet::PURE_BOUND.contains(EffectSet::NET));
+        assert_eq!(EffectSet::SUSPEND.first(), Some(5));
+        assert_eq!(EffectSet::DEVICE.first(), Some(6));
+        assert_eq!(EffectSet::CONVERGENT.first(), Some(7));
+        assert_eq!(EffectSet::FS.first(), Some(8));
+        assert_eq!(EffectSet::NET.first(), Some(9));
+        assert!(!EffectSet::PURE_BOUND.contains(EffectSet::STATE));
+        assert!(!EffectSet::PURE_BOUND.contains(EffectSet::BLOCK));
+        assert_eq!(EffectSet::STATE.first(), Some(4));
+        assert_eq!(EffectSet::PURE.first(), None);
+        // Device violations helper catches host-only bits including `fs` and `net`.
+        assert_eq!(EffectSet::DEVICE.device_violations(), EffectSet::PURE);
+        assert_eq!(
+            EffectSet::DEVICE
+                .union(EffectSet::ALLOC)
+                .union(EffectSet::SUSPEND)
+                .union(EffectSet::FS)
+                .union(EffectSet::NET)
+                .device_violations(),
+            EffectSet::ALLOC.union(EffectSet::SUSPEND).union(EffectSet::FS).union(EffectSet::NET)
+        );
+        assert_eq!(EffectSet::ALLOC.device_violations(), EffectSet::PURE);
+    }
+
+    #[test]
+    fn state_survives_the_fn_header() {
+        // The fifth bit is packed like the other four: a `fn() expect(state)` pointer type keeps
+        // it, and a `fn() expect()` pointer does not coerce from one.
+        let state_fn = FnHeader::RUST.with_effects(EffectSet::STATE);
+        assert_eq!(state_fn.declared_effects(), Some(EffectSet::STATE));
+        let pure_fn = FnHeader::RUST.with_effects(EffectSet::PURE);
+        assert_eq!(
+            fn_ptr_coerces(state_fn, pure_fn).unwrap_err(),
+            EffectError::FnPtrEffectMismatch { expected: EffectSet::PURE, found: EffectSet::STATE }
+        );
+        // The bound variables above the effect bits are untouched.
+        let h = FnHeader::new(0, false, false, 7).with_effects(EffectSet::ALL_HOST_AND_DEVICE);
+        assert_eq!(h.bound_vars(), 7);
+        assert_eq!(h.declared_effects(), Some(EffectSet::ALL_HOST_AND_DEVICE));
+    }
+
+    #[test]
+    fn polymorphic_effect_row_for_higher_order_callbacks() {
+        // fn map<F: Fn(u32) -> u32 expect(e)>(f: F) expect(alloc | e)
+        let e = EffectVar(0);
+        let map_row = EffectRow::poly(EffectSet::ALLOC, e);
+
+        // Passing a pure callback -> `map` has only `alloc`.
+        assert_eq!(map_row.instantiate(e, EffectSet::PURE), EffectRow::Concrete(EffectSet::ALLOC));
+        // Passing a panicking callback -> `map` has `panic | alloc`.
+        assert_eq!(
+            map_row.instantiate(e, EffectSet::PANIC),
+            EffectRow::Concrete(EffectSet::ALLOC.union(EffectSet::PANIC))
+        );
+
+        // Subrow check: `expect(e)` <: `expect(alloc | e)`, not vice versa.
+        let cb_row = EffectRow::poly(EffectSet::PURE, e);
+        assert!(cb_row.is_subrow_of(map_row));
+        assert!(!map_row.is_subrow_of(cb_row));
+    }
+
+    #[test]
+    fn fn_ptr_prints_declared_effects_and_keeps_rust_unchanged() {
+        let h = heap();
+        let a = h.alloc();
+        let mut cx = TyCx::new_in(a);
+        let u32_ty = Ty::uint(UintTy::U32);
+        let sig = cx.tys.mk_list(&[u32_ty.arg(), u32_ty.arg()]);
+
+        let rust_fn = cx.tys.fn_ptr(sig, FnHeader::RUST);
+        let pure_fn = cx.tys.fn_ptr(sig, FnHeader::RUST.with_effects(EffectSet::PURE));
+        let alloc_fn = cx.tys.fn_ptr(sig, FnHeader::RUST.with_effects(EffectSet::ALLOC));
+
+        let mut out = StrOut(blaze_own::String::new_in(a));
+        print(&cx.tys, rust_fn.node(), &mut DefaultNames, &mut out);
+        assert_eq!(out.0.as_str(), "fn(u32) -> u32");
+
+        out.0.clear();
+        print(&cx.tys, pure_fn.node(), &mut DefaultNames, &mut out);
+        assert_eq!(out.0.as_str(), "fn(u32) -> u32 expect()");
+
+        out.0.clear();
+        print(&cx.tys, alloc_fn.node(), &mut DefaultNames, &mut out);
+        assert_eq!(out.0.as_str(), "fn(u32) -> u32 expect(alloc)");
+
+        let suspend_fn = cx.tys.fn_ptr(sig, FnHeader::RUST.with_effects(EffectSet::SUSPEND));
+        out.0.clear();
+        print(&cx.tys, suspend_fn.node(), &mut DefaultNames, &mut out);
+        assert_eq!(out.0.as_str(), "fn(u32) -> u32 expect(suspend)");
+
+        let dev_conv_fn = cx.tys.fn_ptr(sig, FnHeader::RUST.with_effects(EffectSet::DEVICE.union(EffectSet::CONVERGENT)));
+        out.0.clear();
+        print(&cx.tys, dev_conv_fn.node(), &mut DefaultNames, &mut out);
+        assert_eq!(out.0.as_str(), "fn(u32) -> u32 expect(device, convergent)");
+    }
+
+    #[test]
+    fn suspend_effect_packs_into_fn_header_bit_16_and_enforces_subtyping() {
+        assert_eq!(EffectSet::from_word("suspend"), Some(EffectSet::SUSPEND));
+        assert_eq!(EffectSet::from_word("device"), Some(EffectSet::DEVICE));
+        assert_eq!(EffectSet::from_word("convergent"), Some(EffectSet::CONVERGENT));
+        assert_eq!(EffectSet::from_word("fs"), Some(EffectSet::FS));
+        assert_eq!(EffectSet::from_word("net"), Some(EffectSet::NET));
+        let h = FnHeader::new(7, false, true, 0x06EF).with_effects(EffectSet::SUSPEND);
+        assert_eq!(h.abi(), 7);
+        assert!(!h.is_unsafe());
+        assert!(h.c_variadic());
+        assert_eq!(h.bound_vars(), 0x06EF, "bits 11..21 must not clobber bound_vars in bits 21..32");
+        assert_eq!(h.declared_effects(), Some(EffectSet::SUSPEND));
+
+        let fs_net = EffectSet::FS.union(EffectSet::NET);
+        let h_cap_base = FnHeader::new(3, false, false, 0x07FF);
+        let h_cap = h_cap_base.with_effects(fs_net);
+        assert_eq!(h_cap.bound_vars(), 0x07FF);
+        assert_eq!(h_cap.declared_effects(), Some(fs_net));
+        assert!(fn_ptr_coerces(h_cap_base.with_effects(EffectSet::PURE), h_cap).is_ok());
+        assert!(fn_ptr_coerces(FnHeader::RUST.with_effects(EffectSet::FS), FnHeader::RUST.with_effects(fs_net)).is_ok());
+        assert!(fn_ptr_coerces(FnHeader::RUST.with_effects(fs_net), FnHeader::RUST).is_ok());
+        assert_eq!(
+            fn_ptr_coerces(FnHeader::RUST.with_effects(EffectSet::FS), FnHeader::RUST.with_effects(EffectSet::PURE)).unwrap_err(),
+            EffectError::FnPtrEffectMismatch { expected: EffectSet::PURE, found: EffectSet::FS }
+        );
+        assert_eq!(
+            fn_ptr_coerces(FnHeader::RUST.with_effects(EffectSet::NET), FnHeader::RUST.with_effects(EffectSet::FS)).unwrap_err(),
+            EffectError::FnPtrEffectMismatch { expected: EffectSet::FS, found: EffectSet::NET }
+        );
+
+        let pure_fn = FnHeader::RUST.with_effects(EffectSet::PURE);
+        let suspend_fn = FnHeader::RUST.with_effects(EffectSet::SUSPEND);
+        let alloc_suspend = FnHeader::RUST.with_effects(EffectSet::ALLOC.union(EffectSet::SUSPEND));
+        assert!(fn_ptr_coerces(pure_fn, suspend_fn).is_ok());
+        assert!(fn_ptr_coerces(suspend_fn, alloc_suspend).is_ok());
+        assert!(fn_ptr_coerces(suspend_fn, FnHeader::RUST).is_ok());
+        assert_eq!(
+            fn_ptr_coerces(suspend_fn, pure_fn).unwrap_err(),
+            EffectError::FnPtrEffectMismatch { expected: EffectSet::PURE, found: EffectSet::SUSPEND }
+        );
+
+        let e = EffectVar(1);
+        let map_row = EffectRow::poly(EffectSet::ALLOC, e);
+        assert_eq!(
+            map_row.instantiate(e, EffectSet::SUSPEND),
+            EffectRow::Concrete(EffectSet::ALLOC.union(EffectSet::SUSPEND))
+        );
+    }
+
+    #[test]
+    fn device_eligibility_pure_panic_and_forbidden_effects() {
+        assert_eq!(EffectSet::DEVICE_STRICT, EffectSet::PURE);
+        assert_eq!(EffectSet::DEVICE_TRAPPING, EffectSet::PANIC);
+
+        // Pure and GPU-marked functions are eligible in both StrictNoPanic and TrapOnPanic.
+        for ok_set in [
+            EffectSet::PURE,
+            EffectSet::DEVICE,
+            EffectSet::DEVICE.union(EffectSet::CONVERGENT),
+        ] {
+            assert!(ok_set.is_device_eligible(DeviceMode::StrictNoPanic));
+            assert!(ok_set.is_device_eligible(DeviceMode::TrapOnPanic));
+            let strict_proof = check_device_eligible(ok_set, DeviceMode::StrictNoPanic)
+                .expect("eligible in strict mode");
+            assert_eq!(strict_proof.mode(), DeviceMode::StrictNoPanic);
+            let trap_proof = check_device_eligible(ok_set, DeviceMode::TrapOnPanic)
+                .expect("eligible in trap-on-panic mode");
+            assert_eq!(trap_proof.mode(), DeviceMode::TrapOnPanic);
+        }
+
+        // Panic-only: rejected in StrictNoPanic, accepted in TrapOnPanic.
+        assert!(!EffectSet::PANIC.is_device_eligible(DeviceMode::StrictNoPanic));
+        let panic_err = check_device_eligible(EffectSet::PANIC, DeviceMode::StrictNoPanic)
+            .expect_err("panic rejected in strict mode");
+        assert_eq!(panic_err.mode(), DeviceMode::StrictNoPanic);
+        assert_eq!(panic_err.forbidden(), EffectSet::PANIC);
+        assert!(panic_err.is_panic_only_in_strict());
+        let mut msg: blaze_own::FixedString<128> = blaze_own::FixedString::new();
+        core::fmt::Write::write_fmt(&mut msg, format_args!("{panic_err}")).expect("fits");
+        assert!(msg.as_str().contains("expect(panic)"));
+        assert!(msg.as_str().contains("strict-no-panic"));
+
+        assert!(EffectSet::PANIC.is_device_eligible(DeviceMode::TrapOnPanic));
+        let trap_proof = check_device_eligible(
+            EffectSet::DEVICE.union(EffectSet::PANIC),
+            DeviceMode::TrapOnPanic,
+        )
+        .expect("device + panic allowed in trap mode");
+        assert_eq!(trap_proof.mode(), DeviceMode::TrapOnPanic);
+
+        // Alloc, Block, Diverge, State, Suspend are rejected in both modes.
+        for forbidden in [
+            EffectSet::ALLOC,
+            EffectSet::BLOCK,
+            EffectSet::DIVERGE,
+            EffectSet::STATE,
+            EffectSet::SUSPEND,
+        ] {
+            for mode in [DeviceMode::StrictNoPanic, DeviceMode::TrapOnPanic] {
+                assert!(!forbidden.is_device_eligible(mode));
+                let err = check_device_eligible(forbidden, mode).expect_err("forbidden on device");
+                assert_eq!(err.mode(), mode);
+                assert_eq!(err.forbidden(), forbidden);
+                assert!(!err.is_panic_only_in_strict());
+            }
+        }
+
+        // Combined forbidden effects report the exact forbidden subset.
+        let combo = EffectSet::DEVICE.union(EffectSet::ALLOC).union(EffectSet::DIVERGE);
+        let err = check_device_eligible(combo, DeviceMode::TrapOnPanic).expect_err("forbidden");
+        assert_eq!(err.forbidden(), EffectSet::ALLOC.union(EffectSet::DIVERGE));
+        let mut combo_msg: blaze_own::FixedString<128> = blaze_own::FixedString::new();
+        core::fmt::Write::write_fmt(&mut combo_msg, format_args!("{err}")).expect("fits");
+        assert!(combo_msg.as_str().contains("expect(alloc, diverge)"));
+    }
+
+    #[test]
+    fn polymorphic_effect_row_device_eligibility() {
+        let e = EffectVar(0);
+
+        // Pure base + polymorphic var `e`: undetermined until `e` is instantiated.
+        let map_pure_base = EffectRow::poly(EffectSet::PURE, e);
+        assert_eq!(map_pure_base.is_device_eligible(DeviceMode::StrictNoPanic), None);
+        assert_eq!(map_pure_base.is_device_eligible(DeviceMode::TrapOnPanic), None);
+
+        // Instantiating `e = PURE` makes the row device-eligible in both modes.
+        let inst_pure = map_pure_base.instantiate(e, EffectSet::PURE);
+        assert_eq!(inst_pure.is_device_eligible(DeviceMode::StrictNoPanic), Some(true));
+        assert_eq!(inst_pure.is_device_eligible(DeviceMode::TrapOnPanic), Some(true));
+
+        // Instantiating `e = PANIC` is ineligible in StrictNoPanic, eligible in TrapOnPanic.
+        let inst_panic = map_pure_base.instantiate(e, EffectSet::PANIC);
+        assert_eq!(inst_panic.is_device_eligible(DeviceMode::StrictNoPanic), Some(false));
+        assert_eq!(inst_panic.is_device_eligible(DeviceMode::TrapOnPanic), Some(true));
+
+        // Instantiating `e = BLOCK` or `e = DIVERGE` is ineligible in both modes.
+        for bad in [EffectSet::ALLOC, EffectSet::BLOCK, EffectSet::DIVERGE] {
+            let inst_bad = map_pure_base.instantiate(e, bad);
+            assert_eq!(inst_bad.is_device_eligible(DeviceMode::StrictNoPanic), Some(false));
+            assert_eq!(inst_bad.is_device_eligible(DeviceMode::TrapOnPanic), Some(false));
+        }
+
+        // Base already contains `ALLOC`: permanently ineligible regardless of `e`.
+        let map_alloc_base = EffectRow::poly(EffectSet::ALLOC, e);
+        assert_eq!(map_alloc_base.is_device_eligible(DeviceMode::StrictNoPanic), Some(false));
+        assert_eq!(map_alloc_base.is_device_eligible(DeviceMode::TrapOnPanic), Some(false));
+
+        // Base already contains `PANIC`: ineligible in strict mode, undetermined in trap mode.
+        let map_panic_base = EffectRow::poly(EffectSet::PANIC, e);
+        assert_eq!(map_panic_base.is_device_eligible(DeviceMode::StrictNoPanic), Some(false));
+        assert_eq!(map_panic_base.is_device_eligible(DeviceMode::TrapOnPanic), None);
+    }
+}
