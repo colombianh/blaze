@@ -1,8 +1,8 @@
 # Blaze Plans — Audited Ordered Execution Plan & Peak Worker Instructions
 
-Status snapshot: **2026-12-19 02:23 UTC**.
-Source of record: `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-main`.
-Companion handoff state: `NEEDS.md`. Storage & evidence rules: `../AGENTS.md`, `AGENTS.md`, `tools/gate.txt`.
+Status snapshot: **2026-12-19 02:39 UTC**.
+Source of record: `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-main` (Git branch **mine/d225-stage1-20261218** on `https://github.com/colombianh/blaze.git`).
+Companion handoff state: `NEEDS.md`. Storage & evidence rules: `../AGENTS.md` *(external SN850X workspace file, outside Git tree)*, `AGENTS.md`, `tools/gate.txt`.
 
 Every step below has **exact commands**, **root-cause pointers**, and **observable exit criteria**. Never count exit code `0`, `--version`, empty output, or `not-run` tests as proof (Rule 61, Rule 68).
 
@@ -338,10 +338,11 @@ Track alongside post-D225 backend work:
 2. **Pre-remote storage gate**: run `~/.forge/bin/forge-doctor --d225-storage` from SN850X before every remote transfer or build. Verify headroom on both MBP `/System/Volumes/Data` and OrbStack `/dev/vdb1`.
 3. **Anchored sync + 3-way hash verification**:
    ```sh
-   # Sync specific reviewed files (or anchored whole-tree excluding ONLY root /target/ and /target-cargo/):
+   # Sync specific reviewed files (or anchored whole-tree excluding root /.git, /.blaze/, /target/, /target-cargo/):
    # NEVER use unanchored --exclude 'target' (that drops crates/blaze-build/src/intrinsics/target/!).
+   # NEVER sync /.git (SN850X-local gitdir pointer to /Volumes/SN850X_macOS - Data/Forge/scratch/...).
    rsync -aR <relative-files...> "sergs-macbook-pro:blaze-main/"
-   ssh -o BatchMode=yes sergs-macbook-pro 'orb run -m blaze sh -c "rsync -a /Users/serg/blaze-main/ /home/serg/blaze-main/"'
+   ssh -o BatchMode=yes sergs-macbook-pro 'orb run -m blaze sh -c "rsync -a --exclude=/.git /Users/serg/blaze-main/ /home/serg/blaze-main/"'
    # Then shasum -a 256 / sha256sum on SSD, MBP, and OrbStack and require 100% byte match.
    ```
 4. **Isolated homes & fresh output dirs**: every build, check, or smoke test gets its own `/home/serg/D225-<phase>-<date>/` output dir and its own `HOME` (copying ONLY verified `toolchain/` + `sources/`). Never run an ad-hoc `blaze check` against a stage-build `HOME` (observed in `l51` -> `l52` to trigger a 103,629-body re-check and `TwoValues` risk).
@@ -351,4 +352,4 @@ Track alongside post-D225 backend work:
    - If ANY build/check leaves items unchecked or fails, plaster the exact count and body notes loudly (Rule 90).
 6. **SSH timeout discipline during heavy builds**: if SSH to `sergs-macbook-pro` times out at banner exchange while OrbStack is under heavy load, wait and re-check `build*.exit` and `ps` before restarting. Never launch two heavy builds concurrently on the 32 GiB guest.
 7. **Deterministic evidence log**: archive on SN850X (in `../port-one-code-record.md` and updated `NEEDS.md`) the exact compiler binary + version, source file SHA-256 manifest, exact command, direct exit code, full log path, output artifact size + SHA-256, and checker completeness verdict.
-8. **Git provenance discipline**: do NOT commit `blaze full source/` into the outer `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze` repo (`mine/effect-component`), and do NOT touch its 12 uncommitted user files. Resolve `blaze-main`'s own git remote/branch provenance with the owner before any commit or push.
+8. **Git provenance & branch discipline**: commit D225 work only on `blaze-main`'s branch **mine/d225-stage1-20261218** (remote `mine` = `https://github.com/colombianh/blaze.git`, local gitdir at `/Volumes/SN850X_macOS - Data/Forge/scratch/mr.man/blaze-d225-stage1-git-20261218.git`). Do NOT sync `.git` to MBP/OrbStack, do NOT commit `blaze full source/` into the outer `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze` repo (**mine/effect-component**), and do NOT touch the outer repo's 12 uncommitted user files.

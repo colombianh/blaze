@@ -1,9 +1,9 @@
 # Blaze Needs — Audited Working Handoff & Next-Worker Instructions
 
-Status snapshot: **2026-12-19 02:23 UTC** (audited against live SSD, MacBook Pro staging, and OrbStack `blaze` guest).
-Source of record: `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-main`.
-Authoritative work ledger: `../port-one-code-record.md`.
-Storage exception rules: `../AGENTS.md` (requires `~/.forge/bin/forge-doctor --d225-storage` before every remote action).
+Status snapshot: **2026-12-19 02:39 UTC** (reconciled & audited against Git `mine/d225-stage1-20261218`, live SN850X SSD, MacBook Pro staging, and OrbStack `blaze` guest).
+Source of record: `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-main` (Git branch **mine/d225-stage1-20261218** on `https://github.com/colombianh/blaze.git`).
+Authoritative work ledger (external SN850X workspace file, outside Git tree): `../port-one-code-record.md`.
+Storage exception rules (external SN850X workspace file, outside Git tree): `../AGENTS.md` (requires `~/.forge/bin/forge-doctor --d225-storage` before every remote action).
 
 Evidence labels used throughout this document (Rule 61, `claims-from-evidence`):
 
@@ -131,9 +131,9 @@ Observed with the stale `inst/blaze` binary (built before the fixes above), whil
   - **Rule**: NEVER share a build `HOME` with an ad-hoc `blaze check` or across an interrupted SIGTERM run. Always use an isolated `HOME` per build/smoke job.
 - **Host/network behavior under heavy builds (Verified)**:
   - `sergs-macbook-pro` (Tailscale direct) occasionally times out at SSH banner exchange (`Connection timed out during banner exchange`) while OrbStack holds high memory/CPU (e.g., 700%+ CPU / ~16.7 GB footprint during check). The build inside OrbStack keeps running. Always re-probe `build*.exit` and `ps` before assuming failure or restarting.
-- **Disk headroom snapshot (Verified via `forge-doctor --d225-storage`, 2026-12-19)**:
-  - MacBook Pro Data (`/dev/disk3s5`): `95 GiB` avail (`90%` used).
-  - OrbStack `blaze` guest (`/dev/vdb1`): `90 GiB` avail (`66%` used); `/tmp` tmpfs: `26 GiB` avail.
+- **Disk headroom snapshot (Verified via `forge-doctor --d225-storage`, 2026-12-19 02:39 UTC)**:
+  - MacBook Pro Data (`/dev/disk3s5`): `93 GiB` avail (`90%` used).
+  - OrbStack `blaze` guest (`/dev/vdb1`): `88 GiB` avail (`67%` used); `/tmp` tmpfs: `26 GiB` avail.
   - Note: MacBook Pro and OrbStack disk usage overlap; verify headroom via `~/.forge/bin/forge-doctor --d225-storage` before every new Stage-1/Stage-2 home creation.
 
 ---
@@ -151,13 +151,17 @@ Verified file/line locations in source; status remains **Unverified / open** unt
 
 ---
 
-## 5. Source & Provenance Notes (Verified 2026-12-19)
+## 5. Source, Git Branch & Provenance Notes (Verified 2026-12-19)
 
-- **No git commit/push performed in this round.**
-- **Repository layout warning (Verified)**:
-  - `blaze-main` has **no `.git` directory of its own**.
-  - The outer directory `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze` is a separate git repo on branch `mine/effect-component` (`mine` -> `colombianh/blaze.git`, `origin` -> `indexable-inc/blaze.git`) with 12 user-modified tracked files and `blaze full source/` untracked.
-  - **NEVER** commit `blaze full source/` into the outer repo and **NEVER** touch the outer repo's 12 modified files. Before any git publish/PR of `blaze-main`, resolve the checkout/git provenance explicitly with the owner.
+- **Git branch & remote (Verified)**:
+  - Remote `mine`: `https://github.com/colombianh/blaze.git`
+  - Branch: **mine/d225-stage1-20261218** (root-commit snapshot `d0f80233426aaaae50933e8d116601d536c65f62` of 14,671 source/docs files + reconciliation commit; build dirs `target/`, `target-cargo/`, `.blaze/` excluded via `.gitignore`).
+  - Commit-message clarification on `d0f80233`: its commit message stated *"build16 was still in flight at snapshot time"*, whereas the `NEEDS.md` and `PLANS.md` committed inside `d0f80233` already reflected the final observed **build16 failure (exit 1, Rule 21 `TwoValues`)** from 02:23 UTC. **This document (`NEEDS.md`) and `PLANS.md` are authoritative**; no stage-2 verdict is claimed.
+  - External metadata pointer: `blaze-main/.git` is a gitdir pointer to `/Volumes/SN850X_macOS - Data/Forge/scratch/mr.man/blaze-d225-stage1-git-20261218.git` (kept strictly local on SN850X — never sync `.git` to MacBook Pro or OrbStack).
+  - Files intentionally outside the Git tree: `../port-one-code-record.md`, `../AGENTS.md`, `../SN850X-provenance-20261212-4a2819ea.md`, and guest build logs under `/home/serg/logs/`.
+- **Outer repository isolation warning (Verified untouched)**:
+  - The outer directory `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze` is a separate git repo on branch **mine/effect-component** (`mine` -> `colombianh/blaze.git`, `origin` -> `indexable-inc/blaze.git`) with 12 user-modified tracked files and `blaze full source/` untracked.
+  - **NEVER** commit `blaze full source/` into the outer repo and **NEVER** touch the outer repo's 12 modified files.
 - **Verified SHA-256 manifest of all other tracked modified files (SSD = MBP = OrbStack Guest, 2026-12-19)**:
 
 | File | Verified SHA-256 (SSD = MBP = Guest) |
