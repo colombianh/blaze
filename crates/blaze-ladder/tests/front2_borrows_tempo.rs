@@ -1255,6 +1255,20 @@ struct MySlice<T, O: MyOffset = i32> {
     len: O::Len,
     of: core::marker::PhantomData<fn() -> T>,
 }
+// Class O control: a trait's associated type declared Copy implies O::Len: Copy; without
+// that bound copying an O::Len value twice is the language's use-after-move finding.
+trait AssocLenCopy: Copy + PartialEq + Eq + core::fmt::Debug {
+    type Len: Copy + PartialEq + Eq + core::fmt::Debug;
+}
+trait AssocLenNoCopy: Copy + PartialEq + Eq + core::fmt::Debug {
+    type Len: PartialEq + Eq + core::fmt::Debug;
+}
+fn copy_assoc_len_copy_bound<O: AssocLenCopy>(len: O::Len) -> (O::Len, O::Len) {
+    (len, len)
+}
+fn control_copy_assoc_len_without_copy_bound<O: AssocLenNoCopy>(len: O::Len) -> (O::Len, O::Len) {
+    (len, len)
+}
 
 // Class P: GenericSelf(Other) — `TempoTxEnvelope` serde/arbitrary higher-ranked ground where-clauses
 trait MyDe<'de>: Sized {

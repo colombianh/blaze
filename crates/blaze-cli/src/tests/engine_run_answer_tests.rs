@@ -250,7 +250,8 @@ fn a_features_skipped_bin_is_not_walked_over_the_stored_answer() {
         let pointer = crate::engine_answer::load_pointer(cx, store, &root).expect("the store reads").expect("engine-check stored an answer").expect("its pointer reads");
         let directory = crate::engine_answer::open_root(cx, store, pointer.root, alloc).expect("the store reads").expect("its root reads");
         let snapshot = store.snapshot_in(alloc).expect("a snapshot of the store");
-        let stored = crate::engine_answer::Stored::new(&directory, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc);
+        let rows_form = crate::engine_check::load_rows_at(cx, store, pointer.bas1, alloc).expect("the rows form reads");
+        let stored = crate::engine_answer::Stored::new(&directory, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc).with_rows(rows_form);
         let rows = stored.answer();
         let mut answer = EngineAnswer::new(&rows, &stored, store);
         assert!(answer.skipped(extra), "the features-skipped bin's file is said skipped by the root's places");
@@ -297,7 +298,8 @@ fn a_second_command_reads_the_stored_answers_reads_in_place_by_need() {
         let pointer = crate::engine_answer::load_pointer(cx, store, &root).expect("the store reads").expect("engine-check stored an answer").expect("its pointer reads");
         let directory = crate::engine_answer::open_root(cx, store, pointer.root, alloc).expect("the store reads").expect("its root reads");
         let snapshot = store.snapshot_in(alloc).expect("a snapshot of the store");
-        let stored = crate::engine_answer::Stored::new(&directory, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc);
+        let rows_form = crate::engine_check::load_rows_at(cx, store, pointer.bas1, alloc).expect("the rows form reads");
+        let stored = crate::engine_answer::Stored::new(&directory, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc).with_rows(rows_form);
         let rows = stored.answer();
         let at = stored.record(Name::unit_graph()).expect("the page reads").expect("the unit graph has a record");
         let graph = store.get(cx, at).expect("the store reads").expect("the unit graph is stored");

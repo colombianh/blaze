@@ -379,7 +379,6 @@ pub(crate) struct Handles<'h, 'f> {
     pub(crate) producers: blaze_ids::producer::Producers,
     pub(crate) probes: crate::scripts::CommandProbes<'h>,
     pub(crate) side: Option<&'h crate::proc_runner::MacroSide<'h, 'h, 'h>>,
-    pub(crate) outlined: &'h [Outlined<'h>],
     pub(crate) workers: core::num::NonZeroU32,
     /// Where each crate's resolution says it runs (engine_status.rs).
     pub(crate) board: &'h crate::engine_status::Board<'h>,
@@ -631,8 +630,9 @@ impl<'w, 'f, 'h> NamesKindInputs<'w, 'f, 'h> {
         let packs = self.world.packs(&self.env.fs);
         let corrected = world.texts.corrected();
         let all = world.sysroot;
+        let phase_snap = self.phase_snap.as_deref();
         let fail = |why: Why, words: Option<blaze_own::String<SharedAlloc<'a>>>| WorkerAnswer {
-            done: crate::engine_tasks::failed_with(task, failure_reads(&prep.deps, None, prep.script, prep.macro_module, alloc), alloc),
+            done: crate::engine_tasks::failed_with(task, failure_reads(&prep.deps, phase_snap, prep.script, prep.macro_module, alloc), alloc),
             result: Err((TaskFailure { name, why }, words)),
             scope_bytes: crate::names::metered::ScopeBytes::default(),
         };
@@ -663,7 +663,7 @@ impl<'w, 'f, 'h> NamesKindInputs<'w, 'f, 'h> {
                 crates,
                 all,
                 deps: &prep.deps,
-                uncommitted_snap: None,
+                uncommitted_snap: self.phase_snap.clone(),
                 prev_scope_key: prep.prev_scope_key,
                 prev_snap: if prep.has_prev_snap { self.phase_snap.clone() } else { None },
                 script: prep.script_bytes.map(|(input, bytes)| (input, bytes)),
@@ -687,7 +687,7 @@ impl<'w, 'f, 'h> NamesKindInputs<'w, 'f, 'h> {
         match result {
             Ok(result) => result,
             Err(work::Panicked) => Ok(WorkerAnswer {
-                done: crate::engine_tasks::failed_with(task, failure_reads(&prep.deps, None, prep.script, prep.macro_module, alloc), alloc),
+                done: crate::engine_tasks::failed_with(task, failure_reads(&prep.deps, phase_snap, prep.script, prep.macro_module, alloc), alloc),
                 result: Err((TaskFailure { name, why: Why::Panicked { used: cx.frame().committed() as u64, limit: crate::names::SCOPE_FRAME as u64 } }, None)),
                 scope_bytes: crate::names::metered::ScopeBytes::default(),
             }),
@@ -898,6 +898,7 @@ impl<'f> NamesStage<'f> {
         read: &mut EngineRecords<'r>,
         view: blaze_engine::View<'_, '_>,
         handles: &Handles<'_, 'f>,
+        outlined: &[Outlined<'_>],
         tasks: &[EngineTask],
         buffer: &mut Buffer<'a>,
         times: &mut crate::engine_times::Times,
@@ -925,7 +926,6 @@ impl<'f> NamesStage<'f> {
         let all = world.sysroot;
         let packs = made.packs(&handles.env.fs);
         let corrected = world.texts.corrected();
-        let outlined = handles.outlined;
         let root = handles.root;
         let clock = &handles.env.clock;
         let home = handles.env.home;
@@ -1205,6 +1205,7 @@ impl<'f> NamesStage<'f> {
         read: &mut EngineRecords<'r>,
         view: blaze_engine::View<'_, '_>,
         handles: &'h Handles<'h, 'f>,
+        outlined: &'h [Outlined<'h>],
         tasks: &[EngineTask],
         alloc: SharedAlloc<'a>,
         frame: &'f Frame,
@@ -1225,7 +1226,6 @@ impl<'f> NamesStage<'f> {
         let mut runner_cache: Option<Result<Option<&'static crate::proc_runner::ProcRunner<'static>>, &'f str>> = None;
         let failed_out = self.failed_out;
         let env: &'h FetchEnv<'h> = handles.env;
-        let outlined: &'h [Outlined<'h>] = handles.outlined;
         let root: &'h Dir<ReadWrite> = handles.root;
         let board: &'h crate::engine_status::Board<'h> = handles.board;
         let workers = handles.workers;
@@ -1293,47 +1293,45 @@ impl<'f> NamesStage<'f> {
                     if input.out == failed_out { continue; }
                     let g = dep.index;
                     let krate_g = crates.get(g).map_or("", |c| c.input.name);
-                    match exports.exports_committed(&cx, store, &input, krate_g, wave) {
-                        Ok(Some(bytes)) => {
-                            let cell_digest = blaze_engine::CellDigests::cell(&view, &CellId { of: input.name, cell: EXPORTS });
-                            let has_exports = cell_digest != blaze_drive::key::ABSENT;
-                            let known_digest = has_exports.then_some(cell_digest);
-                            dep.exports = Some(ExportRef::Lazy(frame.alloc(LazyExports::new(&frame.alloc_slice_copy(bytes)[..], krate_g, known_digest))));
-                            dep.has_exports = has_exports;
-                        }
-                        Ok(None) => {
-                            let mut why = Vec::with_capacity_in(54, frame);
-                            why.extend_from_slice(b"the dependency's exports record is not committed");
-                            unreadable.push((g, why));
-                        }
-                        Err(ReadError::Load(crate::front_load::LoadError::Store(error))) => return Err(error),
-                        Err(error) => {
-                            let text = blaze_own::format_in!(frame, "{error}");
-                            let mut why = Vec::with_capacity_in(text.len(), frame);
-                            why.extend_from_slice(text.as_bytes());
-                            unreadable.push((g, why));
-                        }
+                    // The phase snapshot covers both committed records and this command's
+                    // uncommitted shared-arena puts (Visibility::InArena), and its record /
+                    // exports slices stay 16-aligned. Keep the snapshot in NamesKindInputs and
+                    // hand it to the job (uncommitted_snap) so a snapshot-backed dependency
+                    // verifies in place without copying bytes into a possibly unaligned frame
+                    // allocation. Only a store that cannot lend a snapshot falls back to the
+                    // committed/in-place readers and an owned frame copy.
+                    enum DepLoad<'b> {
+                        InSnapshot { offset: usize, len: usize },
+                        Owned(&'b [u8]),
                     }
-                }
-            }
-            if gate.is_ok() {
-                for dep in deps.iter_mut() {
-                    let input = dep.input;
-                    if input.out == failed_out { continue; }
-                    let g = dep.index;
-                    let krate_g = crates.get(g).map_or("", |c| c.input.name);
-                    match exports.exports_committed(&cx, store, &input, krate_g, wave) {
-                        Ok(Some(bytes)) => {
+                    let got: Result<DepLoad<'_>, ReadError> = match phase_snap.as_ref() {
+                        Some(snap) => match exports.exports_from_snapshot(snap.as_ref(), &input, krate_g, wave) {
+                            Ok((_bytes, offset, len)) => Ok(DepLoad::InSnapshot { offset, len }),
+                            Err(error) => Err(error),
+                        },
+                        None => {
+                            let bytes = match exports.exports_committed(&cx, store, &input, krate_g, wave) {
+                                Ok(Some(bytes)) => Ok(bytes),
+                                Ok(None) => exports.exports(&cx, store, &input, krate_g, frame, wave),
+                                Err(error) => Err(error),
+                            };
+                            bytes.map(|bytes| DepLoad::Owned(&frame.alloc_slice_copy(bytes)[..]))
+                        }
+                    };
+                    match got {
+                        Ok(DepLoad::InSnapshot { offset, len }) => {
                             let cell_digest = blaze_engine::CellDigests::cell(&view, &CellId { of: input.name, cell: EXPORTS });
                             let has_exports = cell_digest != blaze_drive::key::ABSENT;
                             let known_digest = has_exports.then_some(cell_digest);
-                            dep.exports = Some(ExportRef::Lazy(frame.alloc(LazyExports::new(&frame.alloc_slice_copy(bytes)[..], krate_g, known_digest))));
+                            dep.exports = Some(ExportRef::LazyInSnapshot(frame.alloc(LazyUncommitted::new(offset, len, krate_g, known_digest))));
                             dep.has_exports = has_exports;
                         }
-                        Ok(None) => {
-                            let mut why = Vec::with_capacity_in(54, frame);
-                            why.extend_from_slice(b"the dependency's exports record is not committed");
-                            unreadable.push((g, why));
+                        Ok(DepLoad::Owned(bytes)) => {
+                            let cell_digest = blaze_engine::CellDigests::cell(&view, &CellId { of: input.name, cell: EXPORTS });
+                            let has_exports = cell_digest != blaze_drive::key::ABSENT;
+                            let known_digest = has_exports.then_some(cell_digest);
+                            dep.exports = Some(ExportRef::Lazy(frame.alloc(LazyExports::new(bytes, krate_g, known_digest))));
+                            dep.has_exports = has_exports;
                         }
                         Err(ReadError::Load(crate::front_load::LoadError::Store(error))) => return Err(error),
                         Err(error) => {

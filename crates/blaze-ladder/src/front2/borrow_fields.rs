@@ -1943,6 +1943,173 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                         _ => h.tag(0),
                     }
                 }
+                // Associated types' declared bounds (`type Len: Record + Copy + ...`):
+                // a clause `O: Offset` implies `<O as Offset>::Len: Copy` by substituting the
+                // clause's trait arguments into each associated type's predicates. Fold the
+                // declarations and predicates into this trait query's Rule 21 digest too.
+                h.tag(3);
+                h.u32(u32::try_from(def.assoc.len()).unwrap_or(u32::MAX));
+                for assoc in def.assoc.iter() {
+                    h.u64(assoc.name.0);
+                    h.u128(assoc.item.0);
+                    let assoc_cls = reader.clauses(assoc.item).ok().and_then(blaze_typeck::region_facts::fact_or_none);
+                    if let Some(cls) = assoc_cls {
+                        h.tag(1);
+                        h.u32(u32::try_from(cls.len()).unwrap_or(u32::MAX));
+                        for cv in cls {
+                            h.u32(cv.nth);
+                            h.u32(cv.binders);
+                            let sl = cv.col.as_slice();
+                            h.u32(u32::try_from(sl.len()).unwrap_or(u32::MAX));
+                            for &reg in sl {
+                                hash_region(&mut h, reg);
+                            }
+                        }
+                    } else {
+                        h.tag(0);
+                    }
+                    let Some(ap) = r.store.preds.get(&assoc.item) else {
+                        h.tag(0);
+                        self.owner_clauses_incomplete = true;
+                        continue;
+                    };
+                    h.tag(1);
+                    h.u32(u32::try_from(ap.clauses.len()).unwrap_or(u32::MAX));
+                    let mut hstack: AVec<'a, tc::PTy> = AVec::new_in(alloc);
+                    for c in ap.clauses.iter() {
+                        match *c {
+                            tc::PClause::Trait { trait_: at, args } => {
+                                h.tag(1);
+                                h.u128(at.0);
+                                hash_pty_list_structural(stys, args, &mut h, &mut hstack);
+                            }
+                            tc::PClause::Projection { trait_: at, name, args, term } => {
+                                h.tag(2);
+                                h.u128(at.0);
+                                h.u64(name.0);
+                                hash_pty_list_structural(stys, args, &mut h, &mut hstack);
+                                let mut hb = MOST_DROP_NODES;
+                                hash_pty_structural(stys, term, &mut h, &mut hb, &mut hstack);
+                            }
+                            tc::PClause::TypeOutlives { ty, region } => {
+                                h.tag(4);
+                                let mut hb = MOST_DROP_NODES;
+                                hash_pty_structural(stys, ty, &mut h, &mut hb, &mut hstack);
+                                hash_region(&mut h, region);
+                            }
+                            tc::PClause::RegionOutlives { long, short } => {
+                                h.tag(5);
+                                hash_region(&mut h, long);
+                                hash_region(&mut h, short);
+                            }
+                            _ => h.tag(3),
+                        }
+                    }
+                    for (nth, c) in ap.clauses.iter().enumerate() {
+                        let assoc_regs = |nth: usize| -> Option<AVec<'a, Region>> {
+                            let Some(cls) = assoc_cls else { return None };
+                            let nth32 = u32::try_from(nth).ok()?;
+                            let Some(cv) = cls.iter().find(|cv| cv.nth == nth32) else {
+                                // A derived clause (an implied sizedness) has no region column
+                                // and takes no lifetime arguments.
+                                return Some(AVec::new_in(alloc));
+                            };
+                            let sl = cv.col.as_slice();
+                            let mut v: AVec<'a, Region> = AVec::with_capacity_in(sl.len(), alloc);
+                            if sl.is_empty() {
+                                return Some(v);
+                            }
+                            let own_n = tr_own_lts?;
+                            let tr_regs_ref = tr_regs.as_deref()?;
+                            for &reg in sl {
+                                match reg {
+                                    Region::Static => v.push(Region::Static),
+                                    Region::Param(p) => {
+                                        if p >= own_n {
+                                            return None;
+                                        }
+                                        let pi = usize::try_from(p).ok()?;
+                                        v.push(*tr_regs_ref.get(pi)?);
+                                    }
+                                    Region::Late { .. } => return None,
+                                }
+                            }
+                            Some(v)
+                        };
+                        match *c {
+                            tc::PClause::Trait { trait_: at, args } => {
+                                let Ok(al) = stys.list(args) else {
+                                    self.owner_clauses_incomplete = true;
+                                    continue;
+                                };
+                                let mut inst: AVec<'a, tc::PTy> = AVec::with_capacity_in(al.len(), alloc);
+                                let mut ok = true;
+                                for &a in al {
+                                    match self.copy_from_table(stys, a, Some(&subst), 0, &mut budget) {
+                                        Some(t) => inst.push(t),
+                                        None => {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if !ok {
+                                    self.owner_clauses_incomplete = true;
+                                    continue;
+                                }
+                                let Some(regs) = assoc_regs(nth) else {
+                                    self.owner_clauses_incomplete = true;
+                                    continue;
+                                };
+                                if !self.owner_traits.iter().any(|(ot, oa, or)| {
+                                    *ot == at
+                                        && oa.as_slice() == inst.as_slice()
+                                        && or.as_deref() == Some(regs.as_slice())
+                                }) {
+                                    self.owner_traits.push((at, inst, Some(regs)));
+                                }
+                            }
+                            tc::PClause::Projection { trait_: at, name, args, term } => {
+                                let Ok(al) = stys.list(args) else {
+                                    self.owner_clauses_incomplete = true;
+                                    continue;
+                                };
+                                let mut inst: AVec<'a, tc::PTy> = AVec::with_capacity_in(al.len(), alloc);
+                                let mut ok = true;
+                                for &a in al {
+                                    match self.copy_from_table(stys, a, Some(&subst), 0, &mut budget) {
+                                        Some(t) => inst.push(t),
+                                        None => {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if !ok {
+                                    self.owner_clauses_incomplete = true;
+                                    continue;
+                                }
+                                let Some(iterm) = self.copy_from_table(stys, term, Some(&subst), 0, &mut budget) else {
+                                    self.owner_clauses_incomplete = true;
+                                    continue;
+                                };
+                                let Some(regs) = assoc_regs(nth) else {
+                                    self.owner_clauses_incomplete = true;
+                                    continue;
+                                };
+                                if !self.owner_projs.iter().any(|(pt, pn, pa, _, pr)| {
+                                    *pt == at
+                                        && *pn == name
+                                        && pa.as_slice() == inst.as_slice()
+                                        && pr.as_deref() == Some(regs.as_slice())
+                                }) {
+                                    self.owner_projs.push((at, name, inst, iterm, Some(regs)));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             } else {
                 h.tag(0);
                 self.owner_clauses_incomplete = true;
@@ -5530,6 +5697,19 @@ fn hash_shape(h: &mut tc::StableHasher, shape: tc::Shape) {
         }
         tc::Shape::AnyInt => h.tag(23),
         tc::Shape::AnyFloat => h.tag(24),
+    }
+}
+
+fn hash_pty_list_structural(tys: tc::PTys<'_>, list: tc::List, h: &mut tc::StableHasher, stack: &mut AVec<'_, tc::PTy>) {
+    match tys.list(list) {
+        Ok(al) => {
+            h.u32(u32::try_from(al.len()).unwrap_or(u32::MAX));
+            for &a in al {
+                let mut hb = MOST_DROP_NODES;
+                hash_pty_structural(tys, a, h, &mut hb, stack);
+            }
+        }
+        Err(_) => h.tag(0xff),
     }
 }
 

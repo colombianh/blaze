@@ -44,7 +44,8 @@ pub(super) fn stored_file(io: &Io, path: &str) -> FileSaid {
         let pointer = crate::engine_answer::load_pointer(cx, store, &root).expect("the store reads").expect("an answer is stored").expect("its pointer reads");
         let directory = crate::engine_answer::open_root(cx, store, pointer.root, alloc).expect("the store reads").expect("its root reads");
         let snapshot = store.snapshot_in(alloc).expect("a snapshot of the store");
-        let stored = crate::engine_answer::Stored::new(&directory, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc);
+        let rows_form = crate::engine_check::load_rows_at(cx, store, pointer.bas1, alloc).expect("the rows form reads");
+        let stored = crate::engine_answer::Stored::new(&directory, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc).with_rows(rows_form);
         let rows = stored.answer();
         let row = rows.task(&file).and_then(|task| rows.row(task).expect("a row reads")).map(|row| blaze_engine::last::LastRow { serial: blaze_answer::Serial(0), ..row });
         (directory.files.get(&file).copied(), directory.places.get(&file).copied(), row)

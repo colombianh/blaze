@@ -1,6 +1,6 @@
 # Blaze Plans — Audited Ordered Execution Plan & Peak Worker Instructions
 
-Status snapshot: **2026-12-19 02:39 UTC**.
+Status snapshot: **2026-12-20** (D225 closure verified: Stage-2 self-host build, fresh-home smokes, and `format-core` check pass; D225 switch row removed; pre-existing baseline exceptions and governance results recorded in NEEDS.md 20:55 UTC note).
 Source of record: `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-main` (Git branch **mine/d225-stage1-20261218** on `https://github.com/colombianh/blaze.git`).
 Companion handoff state: `NEEDS.md`. Storage & evidence rules: `../AGENTS.md` *(external SN850X workspace file, outside Git tree)*, `AGENTS.md`, `tools/gate.txt`.
 

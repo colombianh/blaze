@@ -751,6 +751,11 @@ pub(crate) struct PagedHeads<'p> {
     pages: &'p dyn blaze_engine::StoredPages,
     /// Today's plan of each edited file (the engine's `Edit`), a deleted one's empty.
     files: &'p [(Name, &'p [Planned])],
+    /// Today's `Signature` tasks planned from the merged outlines (plan_items); their names are
+    /// the head tasks whose stored rows are still planned even where the edit's `files` holds only
+    /// the non-head tasks (D157 slice 4 filters Signature from the initial plan and grows it from
+    /// the outline table after Outlines).
+    heads: &'p [Planned],
     /// Sorted overlay of `Signature` rows updated by `Stage::Heads` during this request.
     overlay: blaze_own::Vec<(Name, HeadEntry), SharedAlloc<'static>>,
     found: blaze_core::SharedMap<Name, HeadEntry, SharedAlloc<'static>>,
@@ -760,8 +765,8 @@ pub(crate) struct PagedHeads<'p> {
 }
 
 impl<'p> PagedHeads<'p> {
-    pub(crate) fn new(pages: &'p dyn blaze_engine::StoredPages, files: &'p [(Name, &'p [Planned])], plant: PagedPlant, heap: &'static blaze_own::Heap) -> PagedHeads<'p> {
-        Self::with_overlay(pages, files, blaze_own::Vec::new_in(heap.shared()), plant, heap)
+    pub(crate) fn new(pages: &'p dyn blaze_engine::StoredPages, files: &'p [(Name, &'p [Planned])], heads: &'p [Planned], plant: PagedPlant, heap: &'static blaze_own::Heap) -> PagedHeads<'p> {
+        Self::with_overlay(pages, files, heads, blaze_own::Vec::new_in(heap.shared()), plant, heap)
     }
 
     /// [`Self::new`] with a sorted in-memory `overlay` of `Signature` rows produced in
@@ -769,6 +774,7 @@ impl<'p> PagedHeads<'p> {
     pub(crate) fn with_overlay(
         pages: &'p dyn blaze_engine::StoredPages,
         files: &'p [(Name, &'p [Planned])],
+        heads: &'p [Planned],
         overlay: blaze_own::Vec<(Name, HeadEntry), SharedAlloc<'static>>,
         plant: PagedPlant,
         heap: &'static blaze_own::Heap,
@@ -776,6 +782,7 @@ impl<'p> PagedHeads<'p> {
         PagedHeads {
             pages,
             files,
+            heads,
             overlay,
             found: blaze_core::SharedMap::new_in("engine.head task rows found on the stored answer's pages", heap.shared()),
             records: AtomicU32::new(0),
@@ -823,6 +830,7 @@ impl<'p> PagedHeads<'p> {
         }
         if let Some((_, plan)) = self.files.iter().find(|(file, _)| *file == facts.file)
             && !plan.iter().any(|one| one.name == name)
+            && !self.heads.iter().any(|one| one.file == facts.file && one.name == name)
         {
             return HeadEntry::None;
         }

@@ -1530,6 +1530,9 @@ impl<'a, S: Scope, L: LastAnswer, R: ReaderIndex<'a>> Engine<'a, S, L, R> {
                 }
             }
             for planned in owed_before.iter() {
+                if !engine.scope.runs(planned) {
+                    continue;
+                }
                 if planned.file == *file && names.binary_search(&planned.name).is_err() {
                     engine.view.unowe(planned.name);
                     engine.report.retired += u32::from(engine.view.row(planned.name)?.is_some());
@@ -1549,6 +1552,9 @@ impl<'a, S: Scope, L: LastAnswer, R: ReaderIndex<'a>> Engine<'a, S, L, R> {
         }
         let owed: SVec<'a,Planned> = engine.view.owed_tasks();
         for planned in owed.iter() {
+            if !engine.scope.runs(planned) {
+                continue;
+            }
             let planned = engine.planned.get(&planned.name).copied().unwrap_or(*planned);
             engine.candidate(planned, None)?;
         }
@@ -1926,8 +1932,15 @@ impl<'a, S: Scope, L: LastAnswer, R: ReaderIndex<'a>> Engine<'a, S, L, R> {
         })
     }
 
+    /// Whether `name` is owed to a scope this engine runs: an owed task of a scope this engine
+    /// leaves to another engine (a seeded inner engine's outer owed task) is not this request's
+    /// work and does not make its row non-final here.
+    fn owed_in_scope(&self, name: Name) -> bool {
+        self.view.owed(name).is_some_and(|planned| self.scope.runs(&planned))
+    }
+
     /// Whether `name`'s row is the last answer's and nothing this request can move it: it stands
-    /// in the last answer, is owed nothing, the scope does not run it, and, when an edited file
+    /// in the last answer, is owed nothing in this scope, the scope does not run it, and, when an edited file
     /// plans it today, today's plan keys it as the row is keyed and no read of the row moved.
     /// What the ready driver answers a read of a kind it registers no [`TaskKind`] for (ready.rs
     /// R1): such a row is never entered, so its cells are final as stored. A row with none of
@@ -1942,7 +1955,7 @@ impl<'a, S: Scope, L: LastAnswer, R: ReaderIndex<'a>> Engine<'a, S, L, R> {
     ///
     /// [`TaskKind`]: crate::kinds::TaskKind
     pub fn stands_unrun(&self, name: Name) -> Result<bool, EngineError> {
-        if self.view.owed(name).is_some() {
+        if self.owed_in_scope(name) {
             return Ok(false);
         }
         let Some(row) = self.view.row(name)? else { return Ok(false) };
@@ -1966,7 +1979,7 @@ impl<'a, S: Scope, L: LastAnswer, R: ReaderIndex<'a>> Engine<'a, S, L, R> {
     /// answers both as absent once their stage is past. A name planned today with no row is a
     /// task the request would run: not final (R5 refuses its Need as `Unplanned`).
     pub fn stands_or_absent(&self, name: Name) -> Result<bool, EngineError> {
-        if self.view.owed(name).is_none() && !self.planned.contains_key(&name) && self.view.row(name)?.is_none() {
+        if !self.owed_in_scope(name) && !self.planned.contains_key(&name) && self.view.row(name)?.is_none() {
             return Ok(true);
         }
         self.stands_unrun(name)
@@ -2681,6 +2694,12 @@ impl<'a, S: Scope, L: LastAnswer, R: ReaderIndex<'a>> Engine<'a, S, L, R> {
             return Ok(Some(planned));
         }
         Ok(self.view.row(name)?.map(|row| row.planned(name)))
+    }
+
+    /// Whether `name`'s plan is one this engine's scope runs: a candidate outside the scope is
+    /// left for the scope that owns it, never entered by this engine.
+    pub fn runs(&self, name: Name) -> Result<bool, EngineError> {
+        Ok(self.planned_of(name)?.is_some_and(|planned| self.scope.runs(&planned)))
     }
 
     /// Puts `planned` in its phase's candidates; `moved_in` is the phase merging, whose readers

@@ -4,10 +4,10 @@
 Code-generated ground truth (strictly <= 60 lines; verify with `blaze run -q -p scripts --bin reality -- '{"command": "check"}'`).
 
 ## Workspace Inventory & Roles
-- **Members (271):** W1 `Cargo.toml` (Stage-0 compiler) 181 · W2 `apps/Cargo.toml` 90
-- **Roles:** `crates/*` 218 · `crates/harness/*` 40 · `tools/astlog/*` 6 · `site/*` 5 · `scripts` 2
-- **`std` hygiene (`Cargo.toml` + `apps/Cargo.toml`):** `bstd`-clean 164 · `std-allow-rust` 106 · `std-vendored-upstream` 1
-- **Governance ledgers:** `tools/homes.txt` 38 concepts · `tools/switches.txt` 27 active switches · `tools/ratchets/orphans.txt` 30 orphans
+- **Members (272):** W1 `Cargo.toml` (Stage-0 compiler) 182 · W2 `apps/Cargo.toml` 90
+- **Roles:** `crates/*` 219 · `crates/harness/*` 40 · `tools/astlog/*` 6 · `site/*` 5 · `scripts` 2
+- **`std` hygiene (`Cargo.toml` + `apps/Cargo.toml`):** `bstd`-clean 164 · `std-allow-rust` 107 · `std-vendored-upstream` 1
+- **Governance ledgers:** `tools/homes.txt` 38 concepts · `tools/switches.txt` 16 active switches · `tools/ratchets/orphans.txt` 30 orphans
 
 ## Codegen Tiers (`TierName` × `impl Tier` × CLI-Wired)
 | Tier | Defined | `impl Tier` | CLI-Wired |
@@ -19,10 +19,10 @@ Code-generated ground truth (strictly <= 60 lines; verify with `blaze run -q -p 
 
 ## CLI Commands & Key Flags (`blaze_cli_spec::blaze_app::BLAZE_APP`)
 - **Subcommands:** 24 visible (`check`, `build`, `run`, `test`, `ci`, `inspect`, `prove`, `why`, `explain`, `clean`, `gc`, `peer`, `toolchain`, `warm-toolchain`, `store`, `completions`, `man`, `prof`, `top`, `query`, `codemod`, `rpc`, `deploy`, `version`) · 5 hidden internal
-- **`check`:** `--verify`, `--no-verify`, `--each`, `--allow-unsafe`, `-v/--verbose`, `--stats`, `--offline`, `--manifest-path`, `-p/--package`, `--color`, `--view`, `--fix`, `--workers`, `--status-every`, `--origin`, `--origin-key`
-- **`build`:** `--jit`, `--compile-all`, `--aot-experimental`, `--opt-all`, `-r/--release`, `--allow-unsafe`, `--stats`, `--offline`, `--manifest-path`, `-p/--package`, `--bin`, `--grants`, `--grant`, `--target`, `-o/--output`, `--workers`, `--status-every`
-- **`run`:** `-q/--quiet`, `--allow-unsafe`, `--live`, `--open`, `--stats`, `--offline`, `-v/--verbose`, `--manifest-path`, `-p/--package`, `--bin`, `--grants`, `--grant`, `--workers`
-- **`test`:** `--lib`, `--doc`, `--fail-fast`, `--no-fail-fast`, `--allow-unsafe`, `--stats`, `--offline`, `-v/--verbose`, `--manifest-path`, `-p/--package`, `--bin`, `--test`, `--grants`, `--grant`, `--workers`
+- **`check`:** `--verify`, `--no-verify`, `--each`, `--allow-unsafe`, `-v/--verbose`, `--stats`, `--offline`, `--manifest-path`, `-p/--package`, `--color`, `--view`, `--fix`, `--workers`, `--status-every`, `--origin`, `--origin-key`, `--remote-cache`
+- **`build`:** `--jit`, `--compile-all`, `--aot-experimental`, `--opt-all`, `-r/--release`, `--allow-unsafe`, `--stats`, `--offline`, `--manifest-path`, `-p/--package`, `--bin`, `--grants`, `--grant`, `--target`, `-o/--output`, `--pgo-profile`, `--emit-stream-bundle`, `--remote-cache`, `--workers`, `--status-every`
+- **`run`:** `-q/--quiet`, `--allow-unsafe`, `--from-source`, `--require-attested`, `--allow-all`, `--live`, `--open`, `--stats`, `--offline`, `-v/--verbose`, `--manifest-path`, `-p/--package`, `--bin`, `--grants`, `--grant`, `--pgo-profile`, `--allow-read`, `--allow-write`, `--allow-net`, `--allow-env`, `--allow-run`, `--remote-cache`, `--peer`, `--workers`
+- **`test`:** `--lib`, `--doc`, `--fail-fast`, `--no-fail-fast`, `--allow-unsafe`, `--stats`, `--offline`, `-v/--verbose`, `--manifest-path`, `-p/--package`, `--bin`, `--test`, `--grants`, `--grant`, `--remote-cache`, `--workers`
 
 ## Active Pins (`blaze_pins` & `pins/*.json`)
 - **Core (`blaze_pins`, LIVE):** Rust `nightly-2026-10-27` (`1.101.0-nightly`) · LLVM `23.1.4` (`e152d9fa2bc2`) · Clang `23.1.4`
@@ -35,5 +35,5 @@ Code-generated ground truth (strictly <= 60 lines; verify with `blaze run -q -p 
 ## Built vs. Unbuilt Rollup
 - **Unwired tiers:** 2/4 (`Fast`, `Optimized`)
 - **Pending JSON pins:** 3/3 (`pins/cef.json`, `pins/cfront.json`, `pins/base-tools.json`)
-- **Active replacement switches (`tools/switches.txt`):** 27
+- **Active replacement switches (`tools/switches.txt`):** 16
 - **Docs front matter (`docs/`):** `current` 40 · `plan` 117 (7 with `unbuilt:`) · `record` 10 · `superseded` 0

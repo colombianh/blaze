@@ -216,7 +216,7 @@ pub(crate) fn run(
             }
             Ok(directory) => {
                 let snapshot = store.snapshot_in(alloc)?;
-                let stored = Stored::new(&directory, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc);
+                let stored = Stored::new(&directory, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc).with_rows(crate::engine_check::load_rows_at(cx, &mut store, pointer.bas1, alloc)?);
                 let setup_ns = phases.since(setup);
                 phases.mark_in("engine-dry: the store, the pointer, the directory and the snapshot", frame);
                 line(&mut text, format_args!("setup (store open, pointer, directory, snapshot; not the edit path's): {}.{:03} ms", setup_ns / 1_000_000, setup_ns / 1_000 % 1_000));

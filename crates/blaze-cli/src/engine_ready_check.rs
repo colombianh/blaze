@@ -368,6 +368,8 @@ impl<'a> TaskKind<'a, Cx> for FileItemsKind<'_, '_, 'a, '_> {
 /// replacing it is the next slice.
 pub(crate) struct OutlineComputeKind<'p, 'h, 'a, 'f> {
     pub(crate) jobs: &'p [crate::engine_check::OutlineJob<'h>],
+    /// The plan-time outlines for lint growth (a discovered file's record is planned on its own
+    /// next iteration; its base fields come from its job).
     pub(crate) outlined: &'p [Outlined<'h>],
     pub(crate) external: &'p [Name],
     pub(crate) rules: blaze_lint::RuleSet,
@@ -390,29 +392,30 @@ impl<'a> TaskKind<'a, Cx> for OutlineComputeKind<'_, '_, 'a, '_> {
         let Some(job_at) = self.jobs.binary_search_by_key(&name, |one| one.name).ok() else {
             return self.sink.fail(name, KindError::Host { task: name, what: "a FileItems task with no plan-retained outline job (engine_ready_check.rs OutlineComputeKind)" });
         };
-        let Some(base) = self.outlined.get(job_at) else {
-            return self.sink.fail(name, KindError::Host { task: name, what: "a FileItems task with no plan-time outline entry (engine_ready_check.rs OutlineComputeKind)" });
-        };
         let job = &self.jobs[job_at];
+        let Some(slot) = core::str::from_utf8(&job.slot).ok() else {
+            return self.sink.fail(name, KindError::Host { task: name, what: "a FileItems task whose slot is not UTF-8 (engine_ready_check.rs OutlineComputeKind)" });
+        };
         let made = if job.flags & crate::sweep::ABSENT != 0 && !crate::data_include::is_data(job.edition) {
             let mut made = crate::work::Record::new_in(name, alloc);
             made.out = crate::engine_check::absent_module_out();
             Ok(made)
         } else {
-            let Some(slot) = core::str::from_utf8(&job.slot).ok() else {
-                return self.sink.fail(name, KindError::Host { task: name, what: "a FileItems task whose slot is not UTF-8 (engine_ready_check.rs OutlineComputeKind)" });
-            };
             let work_job = crate::work::Job { name, slot, flags: job.flags, edition: job.edition, expect: job.expect, lints: job.lints };
             match crate::work::outline_file(cx, self.root, &work_job, cx.frame(), alloc) {
                 Ok(made) => made,
                 Err(_) => return self.sink.fail(name, KindError::Host { task: name, what: "a FileItems task whose file could not be read in its run (engine_ready_check.rs OutlineComputeKind)" }),
             }
         };
-        let mut path: SVec<'_, u8> = SVec::with_capacity_in(base.path.len(), alloc);
-        path.extend_from_slice(&base.path);
-        let local = Outlined { name, path, source: base.source, outline_source: base.outline_source, edition: base.edition, made };
+        let path = crate::sweep::real_path_in(slot, job.flags, alloc);
+        let local = Outlined { name, path, source: job.source, outline_source: job.outline_source, edition: job.edition, made };
         let done = crate::engine_tasks::Tasks { outlined: core::slice::from_ref(&local) }.outline(task, alloc);
-        grow_lints_into(self.outlined, self.external, &self.rules, self.sink, name);
+        // The plan-time table holds placeholders for files this drive outlines; the run's own
+        // record is the one lints plan from. A discovered file is not in that table: its plan
+        // (outline, lints, heads, bodies) is given whole when it is filed after the merge.
+        if self.outlined.binary_search_by_key(&name, |one| one.name).is_ok() {
+            grow_lints_into(core::slice::from_ref(&local), self.external, &self.rules, self.sink, name);
+        }
         self.sink.sunk.lock().grown_files.push(name);
         self.sink.sunk.lock().outlines.push(local);
         ran_of(src, done, Standing::As(Stands::ByKey), out)
@@ -1052,8 +1055,8 @@ impl<'a> blaze_engine::shell::Pool<'a> for Workers<'_> {
             }
             return;
         }
-        let cx = self.cx.span("engine: a ready batch");
         let clock = self.clock;
+        let workers = self.workers;
         // One job per leaf for small batches so every task overlaps cleanly; balanced grain for
         // large batches so frame reserves stay bounded by `O(workers)`. Any spawn/join failure
         // leaves its job unrun or untimed, which the shell names (`Error::Unrun`, rule 3).
@@ -1062,27 +1065,41 @@ impl<'a> blaze_engine::shell::Pool<'a> for Workers<'_> {
         } else {
             crate::par_split::balanced_grain(jobs.len(), self.workers, 1)
         };
-        let _unended_is_named_by_the_shell = crate::par_split::for_each_mut::<_, bstd::task::TaskError, _>(
-            &cx,
-            self.workers,
-            jobs,
-            grain,
-            "engine ready task",
-            frame_bytes,
-            |cx: &Cx, _base: usize, slice: &mut [blaze_engine::shell::Job<'a>]| {
-                for job in slice.iter_mut() {
-                    let began = at(start, clock.now());
-                    // A job not started by the deadline is left unrun (shell.rs `Pool::run`).
-                    if began.0 > until.0 {
-                        continue;
-                    }
-                    if crate::work::unwinding(|| work(cx, job)).is_err() {
-                        job.panicked();
-                    }
-                    job.timed(began, at(start, clock.now()));
-                }
-                Ok(())
-            },
-        );
+        // The calling thread runs the rightmost inline leaf of `for_each_mut`. Give that leaf its
+        // own `frame_bytes` scratch frame too (the same budget each spawned task gets), not the
+        // coordinator's frame: a Names/Scripts/Heads job on the inline leaf otherwise runs under
+        // the smaller root frame and exhausts its child shares.
+        let ran = crate::work::unwinding(|| {
+            self.cx.scratch(frame_bytes, |cx| {
+                let cx = cx.span("engine: a ready batch");
+                let _ = crate::par_split::for_each_mut::<_, bstd::task::TaskError, _>(
+                    &cx,
+                    workers,
+                    jobs,
+                    grain,
+                    "engine ready task",
+                    frame_bytes,
+                    |cx: &Cx, _base: usize, slice: &mut [blaze_engine::shell::Job<'a>]| {
+                        for job in slice.iter_mut() {
+                            let began = at(start, clock.now());
+                            // A job not started by the deadline is left unrun (shell.rs `Pool::run`).
+                            if began.0 > until.0 {
+                                continue;
+                            }
+                            if crate::work::unwinding(|| work(cx, job)).is_err() {
+                                job.panicked();
+                            }
+                            job.timed(began, at(start, clock.now()));
+                        }
+                        Ok(())
+                    },
+                );
+            })
+        });
+        if !matches!(ran, Ok(Ok(()))) {
+            for job in jobs.iter_mut() {
+                job.panicked();
+            }
+        }
     }
 }

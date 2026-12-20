@@ -917,12 +917,24 @@ impl<'a, S: Scope, L: LastAnswer, R: ReaderIndex<'a>, P: Planted<ReadyPlant>> Re
                 continue;
             }
             let mut names: SVec<'a, Name> = Vec::new_in(self.alloc);
+            let mut outside: SVec<'a, Name> = Vec::new_in(self.alloc);
             for name in self.held.iter() {
                 match self.kinds.of(name.kind) {
-                    None => return Err(Error::NoKind { name: *name }),
+                    None => {
+                        if self.engine.runs(*name)? {
+                            return Err(Error::NoKind { name: *name });
+                        }
+                        outside.push(*name);
+                    }
                     Some(facts) if facts.stage == stage => names.push(*name),
                     Some(_) => {}
                 }
+            }
+            if !outside.is_empty() {
+                for name in outside.iter() {
+                    self.held.remove(name);
+                }
+                self.changed();
             }
             for name in names.iter() {
                 self.held.remove(name);
@@ -986,7 +998,12 @@ impl<'a, S: Scope, L: LastAnswer, R: ReaderIndex<'a>, P: Planted<ReadyPlant>> Re
             if self.tasks.contains_key(name) || self.held.contains(name) {
                 continue;
             }
-            let Some(facts) = self.kinds.of(name.kind) else { return Err(Error::NoKind { name: *name }) };
+            let Some(facts) = self.kinds.of(name.kind) else {
+                if self.engine.runs(*name)? {
+                    return Err(Error::NoKind { name: *name });
+                }
+                continue;
+            };
             if self.gated(facts.stage) {
                 continue;
             }
@@ -1006,7 +1023,13 @@ impl<'a, S: Scope, L: LastAnswer, R: ReaderIndex<'a>, P: Planted<ReadyPlant>> Re
         let dormant = core::mem::replace(&mut self.dormant, BTreeSet::new_in(self.alloc));
         let mut changed = false;
         for name in dormant.iter() {
-            let Some(facts) = self.kinds.of(name.kind) else { return Err(Error::NoKind { name: *name }) };
+            let Some(facts) = self.kinds.of(name.kind) else {
+                if self.engine.runs(*name)? {
+                    return Err(Error::NoKind { name: *name });
+                }
+                changed = true;
+                continue;
+            };
             if self.gated(facts.stage) {
                 self.dormant.insert(*name);
                 continue;

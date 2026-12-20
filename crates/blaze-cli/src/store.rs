@@ -1068,11 +1068,6 @@ pub struct CommandStore<'m, 'r, D: Driver, S: Sharing = ToolchainCrates> {
     open_ns: u64,
 }
 
-// TEMP-D225-BOOTSTRAP: remove after the stage1 checker is built.
-unsafe impl<#[may_dangle] 'm, #[may_dangle] 'r, D: Driver, S: Sharing> Drop for CommandStore<'m, 'r, D, S> {
-    fn drop(&mut self) {}
-}
-
 impl<'m, 'r, D: Driver> CommandStore<'m, 'r, D, ToolchainCrates> {
     /// The handle over `lent`, opened in `open_ns`, then `origin` when one is named. Past
     /// the bound blaze-cas's tiered merge keeps after a cleanup (`Lent::named_most`: 49 a

@@ -1915,7 +1915,7 @@ fn filter_whole_lines_for_scope<'a, 'm, D: blaze_core::Driver, S: crate::store::
     };
     let graph_key = {
         let snapshot = store.snapshot_in(alloc)?;
-        let stored = crate::engine_answer::Stored::new(&whole_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc);
+        let stored = crate::engine_answer::Stored::new(&whole_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc).with_rows(load_rows_at(cx, store, pointer.bas1, alloc)?);
         let Some(header) = stored.header(Name::unit_graph()).map_err(crate::engine_answer::page_error)? else {
             return Ok(Skipped("whole-lines cert skipped: no unit_graph header"));
         };
@@ -2001,7 +2001,7 @@ fn filter_whole_lines_for_scope<'a, 'm, D: blaze_core::Driver, S: crate::store::
         !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
     };
     let snapshot = store.snapshot_in(alloc)?;
-    let stored = crate::engine_answer::Stored::new(&whole_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc);
+    let stored = crate::engine_answer::Stored::new(&whole_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc).with_rows(load_rows_at(cx, store, pointer.bas1, alloc)?);
     let mut filtered = crate::engine_lines::Lines::new_in(alloc);
     let mut scoped_bodies_whole = true;
     let mut slot_paths: Option<SMap<'_, Name, &str>> = None;
@@ -3246,7 +3246,26 @@ pub(crate) fn open_pinned_standing<R>(
     phases.mark_cx(cx, "pinned_open_root", frame);
     let snapshot = store.snapshot_in(alloc)?;
     let headers = blaze_engine::Headers::Absent { since: blaze_engine::Gen(0) };
-    let stored = crate::engine_answer::Stored::new(&stood_root, &snapshot, &headers, blaze_engine::Check::Store, alloc);
+    // D5 S5: the rows form is the answer source; the pinned certificate names the root, and
+    // the pointer at this checkout's whole or scoped root (whichever bears `cert` as root)
+    // names its BAS1 rows root.
+    let mut rows_form = None;
+    {
+        let whole_root = crate::engine_answer::root_name(place.checkout, frame);
+        let scoped_root = crate::engine_answer::scoped_root_name(place.checkout, scope, frame);
+        for name in [whole_root.as_str(), scoped_root.as_str()] {
+            let Some(Ok(ptr)) = crate::engine_answer::load_pointer(cx, &mut store, name)? else { continue };
+            let (root, bas1) = (ptr.root, ptr.bas1);
+            drop(ptr);
+            if root == blaze_drive::Key(cert) {
+                rows_form = load_rows_at(cx, &mut store, bas1, alloc)?;
+                if rows_form.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    let stored = crate::engine_answer::Stored::new(&stood_root, &snapshot, &headers, blaze_engine::Check::Store, alloc).with_rows(rows_form);
     let rows = stored.answer();
     let impl_shelf = crate::engine_shelf_pages::StoredShelf::new(&stored, heap);
     let refused: core::cell::Cell<Option<(Name, blaze_engine::last::LastError)>> = core::cell::Cell::new(None);
@@ -3525,7 +3544,7 @@ fn try_test_selection_from_stored<'f>(
             continue;
         };
         let snapshot = opened.lent.snapshot_in(alloc).map_err(crate::store::PlaceError::Snapshot)?;
-        let stored = crate::engine_answer::Stored::new(&root_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc);
+        let stored = crate::engine_answer::Stored::new(&root_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc).with_rows(load_rows_lent(&opened.lent, pointer.bas1, alloc)?);
         let Ok(Some(header)) = stored.header(Name::unit_graph()) else { continue };
         let Some(graph_key) = header.record else { continue };
         let Some(held_graph) = opened.lent.get(&blaze_cas::Key(graph_key.0)).map_err(crate::store::PlaceError::from)? else {
@@ -3671,7 +3690,7 @@ fn try_test_target_selection_from_stored<'f>(
             continue;
         };
         let snapshot = opened.lent.snapshot_in(alloc).map_err(crate::store::PlaceError::Snapshot)?;
-        let stored = crate::engine_answer::Stored::new(&root_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc);
+        let stored = crate::engine_answer::Stored::new(&root_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc).with_rows(load_rows_lent(&opened.lent, pointer.bas1, alloc)?);
         let Ok(Some(header)) = stored.header(Name::unit_graph()) else { continue };
         let Some(graph_key) = header.record else { continue };
         let Some(held_graph) = opened.lent.get(&blaze_cas::Key(graph_key.0)).map_err(crate::store::PlaceError::from)? else {
@@ -4134,7 +4153,7 @@ fn try_bin_selection_from_stored<'f>(
             continue;
         };
         let snapshot = opened.lent.snapshot_in(alloc).map_err(crate::store::PlaceError::Snapshot)?;
-        let stored = crate::engine_answer::Stored::new(&root_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc);
+        let stored = crate::engine_answer::Stored::new(&root_dir, &snapshot, &pointer.headers, blaze_engine::Check::Store, alloc).with_rows(load_rows_lent(&opened.lent, pointer.bas1, alloc)?);
         let Ok(Some(header)) = stored.header(Name::unit_graph()) else { continue };
         let Some(graph_key) = header.record else { continue };
         let Some(held_graph) = opened.lent.get(&blaze_cas::Key(graph_key.0)).map_err(crate::store::PlaceError::from)? else {
@@ -4570,9 +4589,10 @@ fn check_and_open<R>(
             None
         };
         let stored = match (&pointer, &stood_root, &snapshot) {
-            (Some(pointer), Some(stood_root), Some(snapshot)) => {
-                Some(crate::engine_answer::Stored::new(stood_root, snapshot, &pointer.headers, blaze_engine::Check::Store, alloc))
-            }
+            (Some(pointer), Some(stood_root), Some(snapshot)) => Some(
+                crate::engine_answer::Stored::new(stood_root, snapshot, &pointer.headers, blaze_engine::Check::Store, alloc)
+                    .with_rows(load_rows_at(cx, &mut store, pointer.bas1, alloc)?),
+            ),
             _ => None,
         };
         let rows = stored.as_ref().map(|s| s.answer());
@@ -5457,6 +5477,84 @@ fn request_mem_of(slot: &core::cell::OnceCell<crate::engine_phase_mem::RequestMe
 enum CheckoutIgnore {
     Ensure,
     AlreadyPresent,
+}
+
+/// Copies a rows-form record's bytes into `alloc` so the opened rows answer keeps them after
+/// the store's borrow ends.
+fn rows_bytes_in_alloc<'a>(alloc: SharedAlloc<'a>, bytes: &[u8]) -> &'a [u8] {
+    let mut copy = blaze_own::Vec::new_in(alloc);
+    copy.extend_from_slice(bytes);
+    copy.into_leaked_slice()
+}
+
+/// The rows (BAS1) answer rooted at `key`, when present and readable (D5 S5): its root and
+/// segments copied into `alloc`. Store errors propagate; an absent or other-form root is `None`.
+pub(crate) fn load_rows_at<'m, 'a, D: blaze_core::Driver, S: crate::store::Sharing>(
+    cx: &Cx,
+    store: &mut crate::store::CommandStore<'m, '_, D, S>,
+    key: blaze_drive::Key,
+    alloc: SharedAlloc<'a>,
+) -> Result<Option<crate::engine_answer_rows::RowsAnswer<'a>>, CliError> {
+    use crate::store::Store as _;
+    if key == blaze_drive::Key::default() {
+        return Ok(None);
+    }
+    let Some(held) = store.get(cx, key)? else { return Ok(None) };
+    let root_bytes = rows_bytes_in_alloc(alloc, held.bytes);
+    let Ok(root) = crate::engine_answer_rows::RowsRoot::open(key, root_bytes) else { return Ok(None) };
+    let mut failed: Option<CliError> = None;
+    let opened = crate::engine_answer_rows::RowsAnswer::open(
+        &root,
+        |one: &blaze_answer::SegmentRef| match store.get(cx, blaze_drive::Key(one.id)) {
+            Ok(Some(held)) => Some(rows_bytes_in_alloc(alloc, held.bytes)),
+            Ok(None) => None,
+            Err(error) => {
+                crate::engine_names::keep_first(&mut failed, error);
+                None
+            }
+        },
+        blaze_answer::Plant::None,
+        alloc,
+    )
+    .ok();
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(opened),
+    }
+}
+
+/// The rows (BAS1) answer rooted at `key` over an opened store's lent handle (warm selection
+/// fast paths read the standing answer through `Opened` without a `CommandStore`).
+fn load_rows_lent<'a, D: blaze_core::Driver>(
+    lent: &blaze_cas::plain::Lent<D, crate::store::StoreAlloc>,
+    key: blaze_drive::Key,
+    alloc: SharedAlloc<'a>,
+) -> Result<Option<crate::engine_answer_rows::RowsAnswer<'a>>, CliError> {
+    if key == blaze_drive::Key::default() {
+        return Ok(None);
+    }
+    let Some(held) = lent.get(&blaze_cas::Key(key.0)).map_err(crate::store::PlaceError::from)? else { return Ok(None) };
+    let root_bytes = rows_bytes_in_alloc(alloc, held.bytes);
+    let Ok(root) = crate::engine_answer_rows::RowsRoot::open(key, root_bytes) else { return Ok(None) };
+    let mut failed: Option<CliError> = None;
+    let opened = crate::engine_answer_rows::RowsAnswer::open(
+        &root,
+        |one: &blaze_answer::SegmentRef| match lent.get(&blaze_cas::Key(one.id)) {
+            Ok(Some(held)) => Some(rows_bytes_in_alloc(alloc, held.bytes)),
+            Ok(None) => None,
+            Err(error) => {
+                crate::engine_names::keep_first(&mut failed, crate::store::PlaceError::from(error).into());
+                None
+            }
+        },
+        blaze_answer::Plant::None,
+        alloc,
+    )
+    .ok();
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(opened),
+    }
 }
 
 /// [`check`] under its board.
@@ -7523,7 +7621,6 @@ fn checking<'f, 's: 'f>(
         producers,
         probes: command_probes.with_env(&env),
         side: side.as_ref(),
-        outlined: &outlined,
         workers,
         board,
         oracle: names_oracle,
@@ -7539,7 +7636,17 @@ fn checking<'f, 's: 'f>(
     let job_frame = jobs.as_ref().unwrap_or(frame);
     let scope = cx.scope();
     // What the names say of the found files, set once by the drive ([`serve_found`]).
-    let serving = ServeFound { rules: linting.rules, unsafe_policy, skipped: &skipped.files, external: &skipped.external, places: &file_places, served: core::cell::OnceCell::new() };
+    let serving = ServeFound {
+        rules: linting.rules,
+        unsafe_policy,
+        skipped: &skipped.files,
+        external: &skipped.external,
+        places: &file_places,
+        served: core::cell::OnceCell::new(),
+        outline_filed: core::cell::RefCell::new(SVec::new_in(alloc)),
+        outline_probes: core::cell::RefCell::new(SVec::new_in(alloc)),
+        planned_grown: core::cell::OnceCell::new(),
+    };
     // The drive's state, made once and placed in the request's frame: every stage from here is
     // a call taking it by `&mut`, so this frame holds its pointer and each stage's temporaries
     // die with its call (rule 54; [`Drive`]).
@@ -7639,10 +7746,14 @@ fn checking<'f, 's: 'f>(
         return Err(EngineCheckError::FoundOnReady { task, file }.into());
     }
     // The request's outlines from here: the served table when the names moved the found files
-    // ([`Served`]), else the walk's.
+    // ([`Served`]), else the cold Outlines drive's recomputed table when one ran (the walk's
+    // plan-time table is placeholders and lacks discovered files), else the walk's.
     let outlined: &[Outlined<'_>] = match serving.served.get() {
         Some(served) => &served.outlined[..],
-        None => &outlined[..],
+        None => match cold_outlined.get() {
+            Some(cold) => &cold[..],
+            None => &outlined[..],
+        },
     };
     // 3. The tail, in two calls of their own ([`own_frame`]): from the drive's end through the
     // store's last write, then (after the commit) the profile and the request's counts. Under a
@@ -7703,11 +7814,17 @@ fn checking<'f, 's: 'f>(
                 sweep::opened(slot, *probed, rows);
             }
         }
+        // The Outlines drive's discovered files' leaf rows, as the served files' above.
+        for (slot, probed) in serving.outline_probes.borrow().iter() {
+            let slot = slot_str(slot, None, "checking")?;
+            sweep::opened(slot, *probed, rows);
+        }
         // 3. Print: the whole answer's lines, in a call of their own ([`lines_of`]).
         let topology_changed = own_whole
             || base != crate::engine_ready_edit::StoredBase::Own
             || followed_kept.as_ref().is_none_or(|f| f.layout_moved)
-            || serving.served.get().is_some();
+            || serving.served.get().is_some()
+            || !serving.outline_probes.borrow().is_empty();
         let made = lines_of(cx, root, &mut store, laid_now, topology_changed, &finished, &records, last_lines.as_ref(), (names.as_ref(), &*scripts, &mut *bodies, &*heads, &*lints), (outlined, unread_notes.as_slice()), discovered, rows, skipped, heap, alloc, frame)?;
         phases.mark_cx(cx, "lines made", frame);
         let heap_lines_made = crate::engine_phase_mem::heap_now();
@@ -8872,6 +8989,15 @@ struct ServeFound<'d, 'r> {
     places: &'d core::cell::RefCell<SVec<'r, (Name, crate::engine_directory::FilePlace)>>,
     /// Set once, by [`serve_found`], only when what the names said moves the plan.
     served: core::cell::OnceCell<Served<'r>>,
+    /// Files discovered by the Outlines drive (D157 slice 6): their outline `Done` rows and
+    /// tasks, filed after the Outlines merge through `Engine::plan_file` (their outline row is
+    /// applied there) and put as the phase's records are.
+    outline_filed: core::cell::RefCell<SVec<'r, (Task, Done<'r>)>>,
+    /// The discovered files' leaf probes, recorded beside the served files' so the next request's
+    /// sweep proves them unchanged.
+    outline_probes: core::cell::RefCell<SVec<'r, (SVec<'r, u8>, sweep::Probed)>>,
+    /// The request's plan after the discovered files joined it (sorted by file then name).
+    planned_grown: core::cell::OnceCell<SVec<'r, Planned>>,
 }
 
 /// What the names said of the found files (D161), applied ([`serve_found`]): the request's
@@ -10084,9 +10210,85 @@ where
                     }
                 }
             }
+            // D157 slice 6: files the Outlines drive discovered (module files its computed
+            // outlines' parts name) are not tasks the phase entered. File each whole now,
+            // through Engine::plan_file as a found file is (its outline row applied here, its
+            // other tasks planned after the phase), and put its outline record as the phase's
+            // records are.
+            let serve = rq.serve;
+            let filed_pending = core::mem::replace(&mut *serve.outline_filed.borrow_mut(), SVec::new_in(rq.alloc));
+            let mut discovered_names: SVec<'r, Name> = SVec::new_in(rq.alloc);
+            let mut filed_tasks: SVec<'r, Task> = SVec::new_in(rq.alloc);
+            let mut grown_planned: SVec<'r, Planned> = SVec::new_in(rq.alloc);
+            if !filed_pending.is_empty() {
+                grown_planned.extend_from_slice(rq.planned);
+                for (task, done) in filed_pending.into_iter() {
+                    let file = task.planned.name;
+                    let at = rq.outlined.binary_search_by_key(&file, |one| one.name).map_err(|_| CliError::from(EngineCheckError::MissingEntry { task: file, table: Table::FoundServed, key: file }))?;
+                    let mut planned_file: SVec<'_, Planned> = SVec::new_in(rq.alloc);
+                    crate::engine_ready_edit::file_tasks(
+                        core::slice::from_ref(&rq.outlined[at]),
+                        &hook_skipped,
+                        rq.serve.external,
+                        rq.names.is_some(),
+                        &rq.serve.rules,
+                        rq.bodies.reach(),
+                        rq.alloc,
+                        &mut planned_file,
+                    );
+                    if rq.serve.unsafe_policy.forbids_non_blessed() {
+                        for one in planned_file.iter_mut() {
+                            if one.name.kind == Kind::BodyCheck {
+                                one.source = crate::engine_bodies::source_with_unsafe_policy(one.source, rq.serve.unsafe_policy);
+                            }
+                        }
+                    }
+                    if rq.scoped.is_some() && !hook_skipped.is_empty() {
+                        planned_file.retain(|one| !(matches!(one.name.kind, Kind::Signature | Kind::Lint) && hook_skipped.binary_search(&one.file).is_ok()));
+                    }
+                    planned_file.sort_unstable_by_key(|one| (one.file, one.name));
+                    let own = planned_file.iter().find(|one| one.name == file).copied().ok_or_else(|| CliError::from(EngineCheckError::MissingEntry { task: file, table: Table::FoundServed, key: file }))?;
+                    let outline_task = Task { planned: own, key: rq.tools.key(file, &own.source) };
+                    engine.plan_file(file, Some(done), &planned_file).map_err(|error| CliError::from(EngineCheckError::Engine(error)))?;
+                    filed_tasks.push(outline_task);
+                    discovered_names.push(file);
+                    grown_planned.extend(planned_file.iter().copied());
+                }
+                discovered_names.sort_unstable();
+                discovered_names.dedup();
+                grown_planned.sort_unstable_by_key(|one| (one.file, one.name));
+                serve.planned_grown.set(grown_planned).map_err(|_| CliError::from(EngineCheckError::Twice { task: discovered_names.first().copied().unwrap_or(Name::units()) }))?;
+                rq.planned = serve.planned_grown.get().map_or(&[], |one| &one[..]);
+                if !filed_tasks.is_empty() {
+                    filed_tasks.sort_unstable_by_key(|one| one.planned.name);
+                    rq.bodies.note_entered(filed_tasks.iter().map(|task| task.planned.name), heap.alloc());
+                    let request_mem = rq.request_mem;
+                    let mem = request_mem.phase(Stage::Outlines)?;
+                    let mut no_heads_once = None;
+                    put_phase(rq, &*engine, store, read, records, Phase::new(Stage::Outlines, 0), &filed_tasks, None, &mem, &mut no_heads_once)?;
+                    drop(filed_tasks);
+                    let row = mem.end();
+                    rq.board.phase_mem(row.stage, rq.phase_mem.add(row));
+                }
+            }
             let mut planned_hb: SVec<'_, Planned> = SVec::new_in(rq.alloc);
-            planned_hb.extend(crate::engine_heads::plan_items(rq.outlined, rq.serve.external, rq.alloc));
-            planned_hb.extend(crate::engine_bodies::plan_views::<blaze_drive::view::Production>(rq.outlined, &hook_skipped[..], rq.serve.external, rq.bodies.reach(), rq.alloc));
+            for one in crate::engine_heads::plan_items(rq.outlined, rq.serve.external, rq.alloc) {
+                if discovered_names.binary_search(&one.file).is_err() {
+                    planned_hb.push(one);
+                }
+            }
+            for one in crate::engine_bodies::plan_views::<blaze_drive::view::Production>(rq.outlined, &hook_skipped[..], rq.serve.external, rq.bodies.reach(), rq.alloc) {
+                if discovered_names.binary_search(&one.file).is_err() {
+                    planned_hb.push(one);
+                }
+            }
+            // D157 slice 4: each crate's `ImplBucket` task (one per crate with a check scope),
+            // planned from the names world as setup planned it before the initial plan filtered
+            // the cold stage tasks out. Without it no crate has impl tables and every body that
+            // asks a trait question stops at Bodies (NoImplsOf).
+            if let Some(stage) = rq.names.as_ref() {
+                planned_hb.extend(crate::engine_heads::plan(stage, rq.scoped, rq.alloc)?);
+            }
             engine.plan_tasks(&planned_hb).map_err(|error| CliError::from(EngineCheckError::Engine(error)))?;
         }
     }
@@ -10844,6 +11046,7 @@ fn outlines_phase<'r>(rq: &mut Drive<'_, '_, 'r, '_, '_>, engine: &Engine<'r, Ev
         let mut pending_data: Vec<Want<'_>, &'f Frame> = Vec::new_in(rq.frame);
         let mut batch: SVec<'r, Task> = SVec::new_in(alloc);
         batch.extend_from_slice(entered);
+        let mut initial_batch = true;
         loop {
             let mut by_file: blaze_own::BTreeMap<Name, blaze_own::Vec<Planned, SharedAlloc<'r>>, SharedAlloc<'r>> =
                 blaze_own::BTreeMap::new_in(alloc);
@@ -10892,9 +11095,17 @@ fn outlines_phase<'r>(rq: &mut Drive<'_, '_, 'r, '_, '_>, engine: &Engine<'r, Ev
                     }
                     None => crate::engine_tasks::failed(task, alloc),
                 };
-                rq.buffers[0].done.push(done);
+                if initial_batch {
+                    rq.buffers[0].done.push(done);
+                } else {
+                    // A discovered file's result is not a task the outer phase entered: it is
+                    // filed whole after the merge (Engine::plan_file), its outline row applied
+                    // there and its later tasks planned with it.
+                    rq.serve.outline_filed.borrow_mut().push((*task, done));
+                }
                 rq.times.interval(task.planned.name, crate::engine_times::ns(began.since_start()), crate::engine_times::ns(clock.now().since_start()));
             }
+            initial_batch = false;
             let mut next: Vec<Want<'_>, &'f Frame> = Vec::new_in(rq.frame);
             for one in sunk_outlines.iter() {
                 if let Ok(record) = &one.made {
@@ -10928,7 +11139,13 @@ fn outlines_phase<'r>(rq: &mut Drive<'_, '_, 'r, '_, '_>, engine: &Engine<'r, Ev
                 let outline_source = want.outline_source(source, probed.0);
                 let mut job_slot = SVec::with_capacity_in(want.slot.len(), alloc);
                 job_slot.extend_from_slice(want.slot);
-                rq.jobs.borrow_mut().push(OutlineJob { name: want.name, slot: job_slot, flags: probed.0, edition: want.edition, expect: probed.2, lints: if want.external { None } else { Some(rq.serve.rules) }, root: want.root, module: want.module, found: want.found, external: want.external });
+                {
+                    let mut probes = rq.serve.outline_probes.borrow_mut();
+                    let mut pslot = SVec::with_capacity_in(want.slot.len(), alloc);
+                    pslot.extend_from_slice(want.slot);
+                    probes.push((pslot, probed));
+                }
+                rq.jobs.borrow_mut().push(OutlineJob { name: want.name, slot: job_slot, flags: probed.0, edition: want.edition, source, outline_source, expect: probed.2, lints: if want.external { None } else { Some(rq.serve.rules) }, root: want.root, module: want.module, found: want.found, external: want.external });
                 // D157 slice 9: the discovered file's place joins the published root's places.
                 {
                     let mut places = rq.serve.places.borrow_mut();
@@ -11193,6 +11410,28 @@ fn scripts_shell_compute<'r, 'f, 'm>(
             scripts.file_parts(handles, names_stage, task, outcome, &mut drain, alloc, frame)?;
         }
     }
+    // Inline `Given` records a Script run made for checkout reads the plan had not named
+    // (D157 Script Step A, cold request): its own row and any other Script row of this wave
+    // observed the read's answer (file_parts refuses a diverged answer as Changed). Place
+    // those rows' read digests on the made records' digests, as Recorded::read_made does
+    // for a maker, so the cell's move is today's digest for every reader of the wave and no
+    // same-wave reader is entered again (engine invariant 4).
+    if !drain.made.is_empty() {
+        let mut made_out: SVec<'_, (Name, blaze_ids::ContentId)> = SVec::with_capacity_in(drain.made.len(), alloc);
+        for one in drain.made.iter() {
+            made_out.push((one.planned.name, one.done.out));
+        }
+        made_out.sort_unstable_by_key(|(name, _)| *name);
+        for done in rq.buffers[0].done.iter_mut() {
+            for (id, digest) in done.reads.iter_mut() {
+                if id.cell == crate::engine_tasks::WHOLE
+                    && let Ok(at) = made_out.binary_search_by_key(&id.of, |(name, _)| *name)
+                {
+                    *digest = made_out[at].1;
+                }
+            }
+        }
+    }
     rq.buffers[0].made.extend(drain.made.into_iter());
     rq.buffers[0].owed.extend(drain.owed.into_iter());
     rq.buffers[0].cell_masks.extend(drain.cell_masks.into_iter());
@@ -11215,9 +11454,10 @@ fn names_shell_compute<'r, 'f, 'm>(
     let began = clock.now();
     let cx = rq.cx;
     let handles = rq.handles;
+    let outlined = rq.outlined;
     let frame = rq.frame;
     let stage = rq.names.as_mut().ok_or(EngineCheckError::MissingEntry { task: entered.first().map_or(Name::units(), |task| task.planned.name), table: Table::NamesWorld, key: entered.first().map_or(Name::units(), |task| task.planned.name) })?;
-    let (inputs, preps) = stage.kind_prep(cx, store, read, engine.view(), handles, entered, alloc, frame)?;
+    let (inputs, preps) = stage.kind_prep(cx, store, read, engine.view(), handles, outlined, entered, alloc, frame)?;
     let mut by_file: blaze_own::BTreeMap<Name, blaze_own::Vec<Planned, SharedAlloc<'r>>, SharedAlloc<'r>> =
         blaze_own::BTreeMap::new_in(alloc);
     for task in entered.iter() {
@@ -11470,7 +11710,7 @@ fn bodies_phase<'r, 'm, 'p>(
     #[cfg(test)]
     stack_probe::at("bodies_phase");
     share_names_trees(rq);
-    let (cx, frame, alloc, heap, tools, planned) = (rq.cx, rq.frame, rq.alloc, rq.heap, rq.tools, rq.planned);
+    let (cx, frame, alloc, heap, tools) = (rq.cx, rq.frame, rq.alloc, rq.heap, rq.tools);
     let body_tool = tools.of(Name { kind: blaze_drive::Kind::BodyCheck, subject: blaze_ids::ContentId([0; 32]) });
     let handles = crate::engine_bodies::Handles { root: rq.root, env: rq.env, graph: rq.graph, names: rq.names.as_ref().map(crate::engine_names::NamesInputs::ran), outlined: rq.outlined, workers: rq.workers, clock: rq.phases.clock(), board: rq.board, tool: body_tool, scoped: rq.scoped };
     // Read standing impl tables and frozen heads lazily from `stored` whenever `Units` did not
@@ -11502,13 +11742,18 @@ fn bodies_phase<'r, 'm, 'p>(
     // tasks' cells and the dependency heads this machine froze before.
     let seed_root = crate::engine_seeds::root_name(tools, frame);
     let seed_tool = crate::engine_seeds::tool_of(tools);
+    // D157 slice 4 filtered Signature tasks from the setup plan and grows them from the merged
+    // outline table at the Outlines hook; seeding must read today's head tasks from that table
+    // (not the filtered plan, which knows no Signature task and would seed every member head as
+    // `HeadEntry::None`).
+    let planned_heads = crate::engine_heads::plan_items(rq.outlined, rq.serve.external, alloc);
     let mut request_heads = match (rq.heads_from, rq.names.as_ref(), rq.graph) {
         (crate::engine_seeds::HeadsFrom::Frozen, Some(stage), Some(graph)) => match rq.bodies.kept.list(cx, &mut *store, &graph, frame)? {
             Some(list) => match lazy_heads_stored {
                 Some(stored) => {
                     let crates = crate::engine_seeds::crates_unasked(&list);
                     let overlay = build_heads_overlay(&records.changes, &engine.view(), heap)?;
-                    let paged = crate::engine_seeds::PagedHeads::with_overlay(stored, files, overlay, crate::engine_seeds::PagedPlant::None, heap);
+                    let paged = crate::engine_seeds::PagedHeads::with_overlay(stored, files, &planned_heads, overlay, crate::engine_seeds::PagedPlant::None, heap);
                     let inputs = crate::engine_names::NamesInputs::ran(stage);
                     Some(crate::engine_seeds::RequestTable::paged(cx, &mut *store, paged, (crates, inputs.keys()), &seed_root, seed_tool, heap)?)
                 }
@@ -11518,7 +11763,7 @@ fn bodies_phase<'r, 'm, 'p>(
                     // built on the process heap (engine_seeds.rs `RequestTable::build`, `heap:
                     // &'static Heap`): to take `&mem`'s `SharedAlloc<'p>`, when its growth is freed
                     // at the phase's end.
-                    Some(records.lookup(|record| crate::engine_seeds::RequestTable::build(cx, &mut *store, planned, engine.view(), record, crates, &seed_root, seed_tool, heap))?)
+                    Some(records.lookup(|record| crate::engine_seeds::RequestTable::build(cx, &mut *store, &planned_heads, engine.view(), record, crates, &seed_root, seed_tool, heap))?)
                 }
             },
             // No crate list: no body is checked, each says why (engine_bodies.rs `groups`).
@@ -11568,92 +11813,12 @@ fn bodies_phase<'r, 'm, 'p>(
     let listings = rq.heads.listings(heap, listing_snapshot.as_ref(), handles.tool);
     let paged_source = stored_shelf.as_ref().map(|shelf| shelf as &dyn blaze_ladder::front2::buckets::ShelfSource);
     rq.bodies.set_pipelined_partial(pipelined_partial);
-    let facts = if entered.is_empty() {
-        rq.bodies.run_phase(cx, &mut *store, &mut *read, &handles, entered, engine.view(), &mut rq.buffers[0], &mut *rq.times, alloc, frame, request_heads.as_ref(), listings, paged_source, at_phase)
-    } else {
-        // D157 S3: the Bodies phase's runs on the shell driver (BodyKind, the edit path's kind)
-        // over an engine SEEDED from this engine's overlay (Engine::seeded): the host's digests
-        // are this request's merged digests, so peeks and placed reads judge exactly as phased.
-        // Prepare and join stay the phase path's own (Prepared::prepare / join_ready, the one
-        // join both drivers call); a panicking body stands as a fault row where the pool
-        // refused it (shell rule 20, as S1/S2).
-        (|| -> Result<crate::engine_bodies::MadeFacts<'p>, CliError> {
-            let mut decided_buf = Buffer::new_in(alloc);
-            let prepared = rq.bodies.prepare(cx, &mut *store, &mut *read, &handles, entered, &engine.view(), &mut decided_buf, request_heads.as_ref(), listings, alloc, frame)?;
-            if handles.board.stopping().is_some() {
-                return Ok(crate::engine_bodies::MadeFacts { bytes: SVec::new_in(at_phase), index: SVec::new_in(at_phase) });
-            }
-            let by_need = prepared.scope_records();
-            prepared.pre_open_lang(cx, &by_need, rq.workers)?;
-            let clock = &rq.env.clock;
-            let began = clock.now();
-            let mut by_file: blaze_own::BTreeMap<Name, blaze_own::Vec<Planned, SharedAlloc<'r>>, SharedAlloc<'r>> =
-                blaze_own::BTreeMap::new_in(alloc);
-            for task in entered.iter() {
-                by_file.entry(task.planned.file).or_insert_with(|| blaze_own::Vec::new_in(alloc)).push(task.planned);
-            }
-            let mut all: blaze_own::Vec<Planned, SharedAlloc<'r>> = blaze_own::Vec::new_in(alloc);
-            let mut ranges: blaze_own::Vec<(Name, usize, usize), SharedAlloc<'r>> = blaze_own::Vec::new_in(alloc);
-            for (file, tasks) in by_file.iter() {
-                let from = all.len();
-                if let Ok(at) = rq.outlined.binary_search_by(|one| one.name.cmp(file))
-                    && let Some(outlined) = rq.outlined.get(at)
-                {
-                    all.push(Planned { name: *file, phase: Phase::new(Stage::Outlines, 0), source: outlined.outline_source, file: *file });
-                }
-                all.extend(tasks.iter().copied());
-                ranges.push((*file, from, all.len()));
-            }
-            let mut grouped: blaze_own::Vec<(Name, &[Planned]), SharedAlloc<'r>> = blaze_own::Vec::new_in(alloc);
-            for (file, from, to) in ranges.iter() {
-                grouped.push((*file, &all[*from..*to]));
-            }
-            let engine_scope = planned_scope_names(grouped.as_slice(), alloc);
-            let engine2 = Engine::new_in(*rq.tools, engine.seeded(), &Edit { files: &grouped }, PlannedScope { names: engine_scope.as_slice() }, blaze_engine::Plant::None, alloc)
-                .map_err(|error| CliError::from(EngineCheckError::Engine(error)))?;
-            let sink = crate::engine_ready_check::Sink::new(decided_buf, alloc);
-            let (finished, runs) = {
-                let stage_reads = match paged_source {
-                    Some(source) => rq.bodies.reads_paged(source),
-                    None => rq.bodies.reads_view(),
-                };
-                let runner = prepared.runner(stage_reads, &by_need);
-                let outlines = crate::engine_ready_check::FileItemsKind { outlined: rq.outlined, external: rq.serve.external, rules: rq.serve.rules, sink: Some(&sink) };
-                let body = crate::engine_ready_check::BodyKind { runner, sink: &sink, given_entering: &[], head_entering: &[] };
-                let list: [&dyn blaze_engine::kinds::TaskKind<'r, Cx>; 2] = [&outlines, &body];
-                let kinds = blaze_engine::kinds::Kinds::new(&list).map_err(EngineCheckError::ReadyKinds)?;
-                let table = kinds.table().map_err(EngineCheckError::ReadyKinds)?.stood(&blaze_drive::Kind::ALL);
-                let limits = blaze_engine::ready::Limits::SHIPPED;
-                let options = blaze_engine::ready::Options { alloc, workers: limits.tick, kinds: table, limits };
-                let ready = blaze_engine::ready::Ready::new(engine2, options, blaze_own::planted::NoPlant)
-                    .map_err(|error| CliError::from(EngineCheckError::Ready(error.detach_in(rq.heap.shared()))))?;
-                let mut pool = crate::engine_ready_check::Workers { cx: rq.cx, clock, start: began, workers: rq.workers, frame_bytes: crate::engine_ready_check::READY_TASK_FRAME };
-                let outcome = blaze_engine::shell::drive(ready, &kinds, &mut pool, alloc);
-                let mut sunk = sink.into_sunk();
-                let drove = match outcome {
-                    Ok(drove) => drove,
-                    Err(error) => return Err(crate::engine_ready_check::stopped(error, &mut sunk, rq.heap.shared())),
-                };
-                let finished = drove.quiet.finish()
-                    .map_err(|error| CliError::from(EngineCheckError::Engine(error)))?;
-                (finished, sunk.bodies)
-            };
-            for task in entered.iter() {
-                let done = match finished.answer.rows.get(&task.planned.name) {
-                    Some(row) => {
-                        let mut defines = SVec::with_capacity_in(row.defines.len(), alloc);
-                        defines.extend(row.defines.iter().copied());
-                        let mut reads = SVec::with_capacity_in(row.reads.len(), alloc);
-                        reads.extend(row.reads.iter().copied());
-                        Done { name: task.planned.name, key: task.key, out: row.out, defines, reads, findings: row.findings, failed: row.failed }
-                    }
-                    None => crate::engine_tasks::failed(task, alloc),
-                };
-                rq.buffers[0].done.push(done);
-            }
-            prepared.join_ready(&mut rq.bodies, cx, &mut *store, runs, rq.times, frame, alloc, at_phase)
-        })()
-    };
+    // The phase path computes the Bodies wave eagerly over the outer engine's view
+    // (`BodiesStage::run_phase`): the body rows are produced over this request's merged
+    // digests and appended to `rq.buffers[0]` for the outer merge. The inner ready-driver
+    // variant (`Engine::seeded` + `BodyKind`) retires non-body file members of the edit and
+    // miscounts stale readers over the seeded view (`StaleCount`) on cold builds.
+    let facts = rq.bodies.run_phase(cx, &mut *store, &mut *read, &handles, entered, engine.view(), &mut rq.buffers[0], &mut *rq.times, alloc, frame, request_heads.as_ref(), listings, paged_source, at_phase);
     rq.bodies.set_pipelined_partial(false);
     let facts = facts?;
     if let Some(stored) = lazy_shelf_stored.or(lazy_heads_stored) {
@@ -13094,6 +13259,7 @@ fn ready_drive<'d, 'f, 'r, 's, 'w, 'm>(
     rq.bodies.heads_failed = crate::engine_head_notes::Failed::of(&*rq.heads, last_lines, heap.alloc())?;
     let seed_root = crate::engine_seeds::root_name(tools, frame);
     let seed_tool = crate::engine_seeds::tool_of(tools);
+    let planned_heads = crate::engine_heads::plan_items(rq.outlined, rq.serve.external, alloc);
     // The head entries a body asks, each found on its first ask on its row's own page (or in the
     // `pre_heads` overlay when a `Signature` entered on `Ready`).
     let paged_plant = match plant {
@@ -13111,7 +13277,7 @@ fn ready_drive<'d, 'f, 'r, 's, 'w, 'm>(
             Some(list) => {
                 let crates = crate::engine_seeds::crates_unasked(&list);
                 let paged = if pre_heads.is_empty() {
-                    crate::engine_seeds::PagedHeads::new(stored, files, paged_plant, heap)
+                    crate::engine_seeds::PagedHeads::new(stored, files, &planned_heads, paged_plant, heap)
                 } else {
                     let mut overlay = blaze_own::Vec::new_in(heap.shared());
                     for pre in pre_heads.iter() {
@@ -13130,7 +13296,7 @@ fn ready_drive<'d, 'f, 'r, 's, 'w, 'm>(
                         };
                         overlay.push((pre.done.name, entry));
                     }
-                    crate::engine_seeds::PagedHeads::with_overlay(stored, files, overlay, paged_plant, heap)
+                    crate::engine_seeds::PagedHeads::with_overlay(stored, files, &planned_heads, overlay, paged_plant, heap)
                 };
                 Some(crate::engine_seeds::RequestTable::paged(cx, &mut *store, paged, (crates, inputs.keys()), &seed_root, seed_tool, heap)?)
             }
@@ -13346,12 +13512,7 @@ where
     let (cx, frame, alloc, heap, tools, pack_outlines, expansion_cache, env_clock) = (rq.cx, rq.frame, rq.alloc, rq.heap, rq.tools, rq.pack_outlines, rq.expansion_cache, &rq.env.clock);
     let body_tool = tools.of(Name { kind: blaze_drive::Kind::BodyCheck, subject: blaze_ids::ContentId([0; 32]) });
     let handles = crate::engine_bodies::Handles { root: rq.root, env: rq.env, graph: rq.graph, names: rq.names.as_ref().map(crate::engine_names::NamesInputs::ran), outlined: rq.outlined, workers: rq.workers, clock: rq.phases.clock(), board: rq.board, tool: body_tool, scoped: rq.scoped };
-    let mut computed;
-    let mut inputs = None;
-    let mut tables_inputs = None;
-    {
-    // The `rq.bodies` destructure's loans end at this block's close (the absorbs below
-    // borrow `rq.bodies.shelf` and `rq.heads` afresh).
+    // The `rq.bodies` destructure borrows only the stage's kept/shelf tables this phase needs.
     let crate::engine_bodies::BodiesStage { kept, shelf, .. } = &mut *rq.bodies;
     let once = heads_once.get_or_insert_with(|| {
         crate::engine_heads_once::HeadsOnce::new(heap, crate::engine_heads_once::OncePlant::Rule, rq.heads.head_sources)
@@ -13381,122 +13542,24 @@ where
         }
     }
     if entered.is_empty() {
-        let mut prepared_slot = None;
-        let mut tables_slot = None;
-        return rq.heads.run_phase(cx, &mut *store, &mut *read, &handles, kept, shelf, entered, engine.view(), &mut rq.buffers[0], &mut *rq.times, alloc, at_phase, frame, heads_snap, heads_lazy, once, true, &mut prepared_slot, true, &mut tables_slot);
+        let mut _none_inputs = None;
+        let mut _none_tables = None;
+        return rq.heads.run_phase(cx, &mut *store, &mut *read, &handles, kept, shelf, entered, engine.view(), &mut rq.buffers[0], &mut *rq.times, alloc, at_phase, frame, heads_snap, heads_lazy, once, true, &mut _none_inputs, true, &mut _none_tables);
     }
-    // D157 S4: compute/publish split at this boundary. HeadsStage::run_phase computes into a
-    // temp buffer (its stage state — made rows, shelf, listings — populated exactly as phased);
-    // the rows then publish through HeadKind on the shell driver over this engine seeded
-    // (Engine::seeded), so placed reads judge against this request's digests. The makers move
-    // into the kinds with the endgame; publish is the ready driver's from here.
-    computed = Buffer::new_in(alloc);
-    let mut prepared_slot = None;
-    let mut tables_slot = None;
-    rq.heads.run_phase(cx, &mut *store, &mut *read, &handles, kept, shelf, entered, engine.view(), &mut computed, &mut *rq.times, alloc, at_phase, frame, heads_snap, heads_lazy, once, false, &mut prepared_slot, false, &mut tables_slot)?;
-    inputs = prepared_slot;
-    if let Some(inputs) = &mut inputs {
-        inputs.once = Some(&*once);
-        inputs.shelf = Some(&*shelf);
-        inputs.listings = Some(rq.heads.listings_made());
-    }
-    tables_inputs = tables_slot;
-    if let Some(tables) = &mut tables_inputs {
-        tables.listings = Some(rq.heads.listings_made());
-    }
-    }
-    let mut entered_names: SVec<'r, Name> = SVec::with_capacity_in(entered.len(), alloc);
-    entered_names.extend(entered.iter().map(|task| task.planned.name));
-    let mut pre: SVec<'r, crate::engine_ready_check::PreHead<'r>> = SVec::with_capacity_in(computed.done.len(), alloc);
-    for done in computed.done.into_iter() {
-        let owed = computed.owed.contains(&done.name);
-        pre.push(crate::engine_ready_check::PreHead { done, owed });
-    }
-    pre.sort_unstable_by_key(|one| one.done.name);
-    let clock = &rq.env.clock;
-    let began = clock.now();
-    let mut by_file: blaze_own::BTreeMap<Name, blaze_own::Vec<Planned, SharedAlloc<'r>>, SharedAlloc<'r>> =
-        blaze_own::BTreeMap::new_in(alloc);
-    for task in entered.iter() {
-        by_file.entry(task.planned.file).or_insert_with(|| blaze_own::Vec::new_in(alloc)).push(task.planned);
-    }
-    let mut all: blaze_own::Vec<Planned, SharedAlloc<'r>> = blaze_own::Vec::new_in(alloc);
-    let mut ranges: blaze_own::Vec<(Name, usize, usize), SharedAlloc<'r>> = blaze_own::Vec::new_in(alloc);
-    for (file, tasks) in by_file.iter() {
-        let from = all.len();
-        if let Ok(at) = rq.outlined.binary_search_by(|one| one.name.cmp(file))
-            && let Some(outlined) = rq.outlined.get(at)
-        {
-            all.push(Planned { name: *file, phase: Phase::new(Stage::Outlines, 0), source: outlined.outline_source, file: *file });
-        }
-        all.extend(tasks.iter().copied());
-        ranges.push((*file, from, all.len()));
-    }
-    let mut grouped: blaze_own::Vec<(Name, &[Planned]), SharedAlloc<'r>> = blaze_own::Vec::new_in(alloc);
-    for (file, from, to) in ranges.iter() {
-        grouped.push((*file, &all[*from..*to]));
-    }
-    let engine_scope = planned_scope_names(grouped.as_slice(), alloc);
-    let engine2 = Engine::new_in(*rq.tools, engine.seeded(), &Edit { files: &grouped }, PlannedScope { names: engine_scope.as_slice() }, blaze_engine::Plant::None, alloc)
-        .map_err(|error| CliError::from(EngineCheckError::Engine(error)))?;
-    let sink = crate::engine_ready_check::Sink::new(Buffer::new_in(alloc), alloc);
-    let finished = {
-        let outlines = crate::engine_ready_check::FileItemsKind { outlined: rq.outlined, external: rq.serve.external, rules: rq.serve.rules, sink: Some(&sink) };
-        let signatures = crate::engine_ready_check::HeadKind { kind: Kind::Signature, pre: &pre, sink: &sink, inputs: inputs.as_ref(), tables: None };
-        let impl_buckets = crate::engine_ready_check::HeadKind { kind: Kind::ImplBucket, pre: &pre, sink: &sink, inputs: None, tables: tables_inputs.as_ref() };
-        let list: [&dyn blaze_engine::kinds::TaskKind<'r, Cx>; 3] = [&outlines, &signatures, &impl_buckets];
-        let kinds = blaze_engine::kinds::Kinds::new(&list).map_err(EngineCheckError::ReadyKinds)?;
-        let table = kinds.table().map_err(EngineCheckError::ReadyKinds)?.stood(&blaze_drive::Kind::ALL);
-        let limits = blaze_engine::ready::Limits::SHIPPED;
-        let options = blaze_engine::ready::Options { alloc, workers: limits.tick, kinds: table, limits };
-        let ready = blaze_engine::ready::Ready::new(engine2, options, blaze_own::planted::NoPlant)
-            .map_err(|error| CliError::from(EngineCheckError::Ready(error.detach_in(rq.heap.shared()))))?;
-        let mut pool = crate::engine_ready_check::Workers { cx: rq.cx, clock, start: began, workers: rq.workers, frame_bytes: crate::engine_heads::HEADS_FRAME };
-        let outcome = blaze_engine::shell::drive(ready, &kinds, &mut pool, alloc);
-        let mut sunk = sink.into_sunk();
-        let drove = match outcome {
-            Ok(drove) => drove,
-            Err(error) => return Err(crate::engine_ready_check::stopped(error, &mut sunk, rq.heap.shared())),
-        };
-        let (total, crate_jobs, split_jobs, most_splits, split_files) = inputs.as_ref().map_or((0, 0, 0, 0, 0), |inputs| (inputs.total, inputs.jobs.len(), inputs.splits.len(), inputs.most_splits, inputs.split_files));
-        if let Some(inputs) = &inputs {
-            inputs.report_by_need(read);
-        } else if let Some(tables) = &tables_inputs {
-            tables.report_by_need(read);
-        }
-        drop(inputs);
-        drop(tables_inputs);
-        if !sunk.tables.is_empty() {
-            for (_, answer) in sunk.tables.iter_mut() {
-                if !answer.shelved && answer.outcome.refusal.is_none()
-                    && let Some(made) = &answer.outcome.made
-                {
-                    answer.shelved = (&mut rq.bodies.shelf).put_framed(answer.krate, &made.payload).is_ok();
-                }
-            }
-            let tables_answers = core::mem::replace(&mut sunk.tables, SVec::new_in(alloc));
-            rq.heads.absorb_tables(tables_answers, &mut *rq.times, &entered_names);
-        }
-        if !sunk.heads.is_empty() {
-            let heads_answers = core::mem::replace(&mut sunk.heads, SVec::new_in(alloc));
-            rq.heads.absorb_head_answers(heads_answers, &mut *rq.times, rq.outlined, usize::try_from(rq.workers.get()).unwrap_or(1).max(1), total, crate_jobs, split_jobs, most_splits, split_files, rq.heap.alloc(), alloc);
-        }
-        drove.quiet.finish()
-            .map_err(|error| CliError::from(EngineCheckError::Engine(error)))?
-    };
-    for task in entered.iter() {
-        let done = match finished.answer.rows.get(&task.planned.name) {
-            Some(row) => {
-                let mut defines = SVec::with_capacity_in(row.defines.len(), alloc);
-                defines.extend(row.defines.iter().copied());
-                let mut reads = SVec::with_capacity_in(row.reads.len(), alloc);
-                reads.extend(row.reads.iter().copied());
-                Done { name: task.planned.name, key: task.key, out: row.out, defines, reads, findings: row.findings, failed: row.failed }
-            }
-            None => crate::engine_tasks::failed(task, alloc),
-        };
-        rq.buffers[0].done.push(done);
-    }
+    // D157 S4: the Heads phase computes every entered Signature/ImplBucket row eagerly
+    // over one wave. Same-wave Signature groups may read each other's cells (a recursive
+    // group); run_items resolves those read digests against the whole wave's defines
+    // (its `today` map), which a per-task ready drive cannot express: each task parks on
+    // the peer it needs and the group is an R5 cycle. The outer phase merge handles any
+    // read that still moved by entering its reader in the next Heads wave.
+    let mut computed = Buffer::new_in(alloc);
+    let mut _none_inputs = None;
+    let mut _none_tables = None;
+    rq.heads.run_phase(cx, &mut *store, &mut *read, &handles, kept, shelf, entered, engine.view(), &mut computed, &mut *rq.times, alloc, at_phase, frame, heads_snap, heads_lazy, once, true, &mut _none_inputs, true, &mut _none_tables)?;
+    rq.buffers[0].done.extend(computed.done.into_iter());
+    rq.buffers[0].made.extend(computed.made.into_iter());
+    rq.buffers[0].owed.extend(computed.owed.into_iter());
+    rq.buffers[0].cell_masks.extend(computed.cell_masks.into_iter());
     Ok(())
 }
 
@@ -14300,6 +14363,9 @@ pub(crate) struct OutlineJob<'h> {
     pub(crate) slot: SVec<'h, u8>,
     pub(crate) flags: u8,
     pub(crate) edition: u8,
+    /// The task's source (edition source) and outline source, as the plan computed them.
+    pub(crate) source: blaze_ids::ContentId,
+    pub(crate) outline_source: blaze_ids::ContentId,
     pub(crate) expect: blaze_ids::ContentId,
     pub(crate) lints: Option<blaze_lint::RuleSet>,
     pub(crate) root: Name,
@@ -15634,7 +15700,7 @@ fn plan<'h, 'm>(
                     places.push((want.name, crate::engine_directory::FilePlace { unit: want.root, edition: want.edition, flags }));
                     let mut job_slot = SVec::with_capacity_in(want.slot.len(), alloc);
                     job_slot.extend_from_slice(want.slot);
-                    outline_jobs.push(OutlineJob { name: want.name, slot: job_slot, flags: probed.0, edition: want.edition, expect: probed.2, lints: if want.external { None } else { lints }, root: want.root, module: want.module, found: want.found, external: want.external });
+                    outline_jobs.push(OutlineJob { name: want.name, slot: job_slot, flags: probed.0, edition: want.edition, source: one.source, outline_source: one.outline_source, expect: probed.2, lints: if want.external { None } else { lints }, root: want.root, module: want.module, found: want.found, external: want.external });
                     outlined.push(one);
                     let mut slot = SVec::with_capacity_in(want.slot.len(), alloc);
                     slot.extend_from_slice(want.slot);
