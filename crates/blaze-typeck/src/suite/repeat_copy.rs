@@ -80,7 +80,15 @@ fn case(w: &World, owner: ItemKey, ann: Option<fn(&mut Bb, &Fx) -> PTy>, make: f
     let ty = ann.map(|ann| ann(&mut b, &w.fx));
     let a = b.bind("a");
     let s = b.let_(a, ty, repeat);
-    let root = b.block(&[s], None);
+    let mut stmts = Vec::new();
+    stmts.push(s);
+    // The parameter is lowered into the body only when it is read (`Expr::Local`), as a real
+    // body does; a case that ignores `v` still names it in the owner's signature.
+    if elem != v_e {
+        let wild = b.wild();
+        stmts.push(b.let_(wild, None, v_e));
+    }
+    let root = b.block(&stmts, None);
     Case { checked: check_body(&w.fx, &b, owner, root, Plant::None, InferPlant::None), repeat, elem }
 }
 
