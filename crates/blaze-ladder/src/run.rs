@@ -14,8 +14,8 @@ use blaze_build::tls::{self, TlsError};
 use blaze_build::layout::{LayoutCx, LayoutFacts, Layouts, Missing, ReprAttrs, ValidRange};
 use blaze_build::vtable::{Shape, Vtable, VtableKey, VtableRef, VtableTarget};
 use blaze_consteval::{
-    Answer, Codes, ConstError, ConstRecord, ConstWorld, FnKind as ConstFnKind, Limits, Lits, Need, NeedKind, RecordKey, Settle,
-    Typed, value_of,
+    Answer, ConstError, ConstRecord, ConstWorld, FnKind as ConstFnKind, Limits, Lits, Need, NeedKind, RecordKey, Settle,
+    Typed,
 };
 use blaze_ids::ContentId;
 use blaze_typeck::{Checked, Fetch, PTys};
@@ -35,6 +35,7 @@ use crate::front_words::{At, FnKind, FnLang, HOSTED_START};
 use crate::crates::{CratesError, Inputs};
 use crate::program_texts::ProgramTexts;
 use crate::front2::program::{Front2Program, Front2Refusal};
+use crate::front2::tables::task::keep_frontend_body;
 use crate::seam::FrontEnd;
 use crate::refusal::{NOT_YET, Refusal, RefusalRule, SourceFile};
 use crate::place::{self, Body, Entry, PlaceError, Target, VtableImage, VtableWord};
@@ -795,14 +796,16 @@ impl BackLangs {
 
 /// The constant evaluator's world: the front end's items and the checked bodies, and the value
 /// records made so far (each read back by the constants that read it).
-struct FrontConsts<'a, P> {
-    program: &'a P,
-    checked: &'a [Option<Checked<'static>>],
+struct FrontConsts<'p, 'k, P> {
+    program: &'p P,
+    checked: &'p [Option<Checked<'static>>],
     store: Vec<ConstRecord<Alloc<'static>>, Global>,
+    /// Every checked body lowered once to blaze-body's kept form, verified at open.
+    kept: &'k [Option<blaze_body::Kept<'k, Alloc<'static>>>],
 }
 
 /// As [`FrontAdts`]'s facts: the front end's ADTs and reprs.
-impl<P: FrontEnd> LayoutFacts for FrontConsts<'_, P> {
+impl<P: FrontEnd> LayoutFacts for FrontConsts<'_, '_, P> {
     fn adt(&self, key: ItemKey) -> Option<Adt<'_>> {
         blaze_flow_lower::fact_or_none(self.program.adt(key))
     }
@@ -829,7 +832,7 @@ impl<P: FrontEnd> LayoutFacts for FrontConsts<'_, P> {
     }
 }
 
-impl<P: FrontEnd> ConstWorld for FrontConsts<'_, P> {
+impl<P: FrontEnd> ConstWorld for FrontConsts<'_, '_, P> {
     fn body(&self, item: ItemKey) -> Result<blaze_consteval::Answer<Typed<'_>, blaze_consteval::Need>, blaze_typeck::Missing> {
         let row = self.program.fn_index(item).map_need(|q| blaze_consteval::Need {
             kind: blaze_consteval::NeedKind::Body,
@@ -901,6 +904,27 @@ impl<P: FrontEnd> ConstWorld for FrontConsts<'_, P> {
     }
 }
 
+impl<P: FrontEnd> blaze_body_eval::BodyWorld for FrontConsts<'_, '_, P> {
+    fn verified(&self, item: ItemKey) -> Fetch<Option<blaze_body_eval::Bodied<'_>>> {
+        let Some(i) = blaze_flow_lower::fact_or_none(self.program.fn_index(item)) else { return Ok(None) };
+        let Some(kept) = self.kept.get(i).and_then(|k| k.as_ref()) else { return Ok(None) };
+        Ok(Some(blaze_body_eval::Bodied { item, body: kept.verified(), types: kept.tys() }))
+    }
+
+    fn drop_glue(
+        &self,
+        _ty: PTy,
+        _ground: &mut PortableTys<'_>,
+        _scratch: Alloc<'_>,
+    ) -> Result<blaze_body_eval::DropGlue, blaze_consteval::Refusal<'static>> {
+        Ok(blaze_body_eval::DropGlue::Nothing)
+    }
+
+    fn is_mut_static(&self, item: ItemKey) -> bool {
+        blaze_flow_lower::fact_or_none(self.program.static_item(item)).is_some_and(|s| s.mutable)
+    }
+}
+
 /// Every `const` item's value, evaluated once each with what it reads settled first, as the
 /// build reads it: the record's bytes in the build's allocator.
 fn eval_consts<P: FrontEnd>(
@@ -911,9 +935,28 @@ fn eval_consts<P: FrontEnd>(
     static_vtables: &mut blaze_hash::HashMap<VtableKey, VtableRef, Alloc<'static>>,
     alloc: Alloc<'static>,
 ) -> Result<Vec<(ItemKey, DataRecord<Global>), Global>, RunError> {
-    let mut world = FrontConsts { program, checked, store: Vec::new_in(Global) };
+    let fn_count = program.fn_count();
+    let mut raw_kept: Vec<Option<blaze_own::AVec<'static, u8>>, Global> = Vec::with_capacity_in(fn_count, Global);
+    for i in 0..fn_count {
+        let function = program.function(i);
+        let bytes = if function.body.is_some()
+            && let Some(done) = checked.get(i).and_then(|c| c.as_ref())
+        {
+            match keep_frontend_body(program, i, done, checked, alloc) {
+                Ok(bytes) => Some(bytes),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        raw_kept.push(bytes);
+    }
+    let mut kept: Vec<Option<blaze_body::Kept<'_, Alloc<'static>>>, Global> = Vec::with_capacity_in(fn_count, Global);
+    for bytes in raw_kept.iter() {
+        kept.push(bytes.as_ref().and_then(|b| blaze_body::kept::open(b, alloc).ok()));
+    }
+    let mut world = FrontConsts { program, checked, store: Vec::new_in(Global), kept: &kept };
     let mut layout = Layouts::new_in(alloc);
-    let mut codes = Codes::new_in(alloc);
     let mut out = Vec::new_in(Global);
     for i in 0..program.fn_count() {
         let function = program.function(i);
@@ -925,7 +968,9 @@ fn eval_consts<P: FrontEnd>(
         let mut settle = Settle::new(Need { kind: NeedKind::Value, item: function.key, args: List::EMPTY }, 64, alloc);
         let mut last = None;
         while let Some(n) = settle.next() {
-            let step = match value_of(&world, &mut layout, &mut codes, n.item, n.args, ground, Limits::DEFAULT, alloc) {
+            let step = match blaze_body_eval::eval_body_record(&world, &mut layout, ground, n.item, n.args, Limits::DEFAULT, alloc)
+                .map_err(|e| e.into_const_error())
+            {
                 Ok(a) => match blaze_consteval::fact_or_need(a) {
                 Ok(record) => {
                     last = Some(record.key);

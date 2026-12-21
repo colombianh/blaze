@@ -1972,7 +1972,7 @@ fn adt_discr_for(row: &super::heads::AdtRow, variant: usize) -> blaze_body_lower
     Discr { int, bits: val.cast_unsigned() & mask }
 }
 
-enum EffectLowerError {
+pub(super) enum EffectLowerError {
     TypeTable(blaze_typeck::CheckError),
     Lower(blaze_body_lower::LowerError),
 }
@@ -1996,6 +1996,20 @@ fn lower_effect_ir<'n, 'a, S: NamesSource<'n>>(
     r: &mut Records<'_, 'n, S>,
     body: &Body<'n>,
     done: &blaze_typeck::Checked<'_>,
+    closure: Option<blaze_typeck::ExprId>,
+    alloc: Alloc<'a>,
+) -> Result<blaze_body::Body<Alloc<'a>>, EffectLowerError> {
+    lower_effect_ir_root(r, body, done, None, None, closure, alloc)
+}
+
+/// Lowers a body from an overridden root expression (a const block or promoted borrow)
+/// for the constant evaluator's per-root body, or the owner body when root is None.
+pub(super) fn lower_effect_ir_root<'n, 'a, S: NamesSource<'n>>(
+    r: &mut Records<'_, 'n, S>,
+    body: &Body<'n>,
+    done: &blaze_typeck::Checked<'_>,
+    root: Option<blaze_typeck::ExprId>,
+    skip_adjusts: Option<blaze_typeck::ExprId>,
     closure: Option<blaze_typeck::ExprId>,
     alloc: Alloc<'a>,
 ) -> Result<blaze_body::Body<Alloc<'a>>, EffectLowerError> {
@@ -2161,7 +2175,7 @@ fn lower_effect_ir<'n, 'a, S: NamesSource<'n>>(
     let body_tys = body.tys.view(&r.store.tys).map_err(EffectLowerError::TypeTable)?;
     let view = body.typeck.view(body_tys);
     match closure {
-        None => blaze_body_lower::lower(&view, done, &keep, alloc),
+        None => blaze_body_lower::lower_root(&view, done, &keep, root, skip_adjusts, alloc),
         Some(expr) => blaze_body_lower::lower_closure(&view, done, &keep, expr, alloc),
     }
     .map_err(EffectLowerError::Lower)

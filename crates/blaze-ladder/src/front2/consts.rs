@@ -28,7 +28,7 @@ use blaze_consteval::{
     ConstError, ConstRecord, ConstWorld, FnKind, LayoutFacts, Layouts, Lits, Missing as LayoutMissing, NeedKind, Refusal, ReprAttrs, Settle, Typed,
     ValidRange,
 };
-use blaze_consteval::{Answer, Codes, Limits, Need, RecordKey, value_of};
+use blaze_consteval::{Answer, Limits, Need, RecordKey};
 use blaze_hash::{FixedState, Map, MapOpts};
 use blaze_id::ItemKey as LibKey;
 use blaze_ids::{ContentId, Hasher};
@@ -435,6 +435,12 @@ struct ConstBody<'n> {
     tys: tc::OwnTys<'static>,
     checked: Checked<'static>,
     lits: LitTable,
+    /// The one lowering of this body, verified, for body-eval (D119).
+    body: blaze_body::Body<Alloc<'static>>,
+    /// Lowered anonymous const blocks of this body, by their expression id.
+    anons: Vec<(ExprId, blaze_body::Body<Alloc<'static>>), Alloc<'static>>,
+    /// Lowered promoted borrows of this body, by the borrow's expression id.
+    promoted: Vec<(ExprId, blaze_body::Body<Alloc<'static>>), Alloc<'static>>,
 }
 
 /// Where in its owner's body a constant read from inside a body starts (front2/const_at.rs).
@@ -464,6 +470,8 @@ pub(crate) struct PrecheckedBody<'a, 'c, 'n> {
 #[derive(Clone, Copy)]
 struct BodyRootEntry {
     owner: ItemKey,
+    /// The block or promoted-borrow expression the root key names.
+    binding: ExprId,
     root: ExprId,
     skip_adjusts: Option<ExprId>,
 }
@@ -474,6 +482,9 @@ struct PrecheckedLits<'n> {
     text: &'n str,
     hash: ContentId,
     lits: LitTable,
+    body: blaze_body::Body<Alloc<'static>>,
+    anons: Vec<(ExprId, blaze_body::Body<Alloc<'static>>), Alloc<'static>>,
+    promoted: Vec<(ExprId, blaze_body::Body<Alloc<'static>>), Alloc<'static>>,
 }
 
 /// O(1) lookup indices for [`Consts`], allocated lazily in the store's work allocator.
@@ -513,7 +524,7 @@ pub struct Consts<'n> {
     bodies: Vec<ConstBody<'n>, Alloc<'static>>,
     records: Vec<Evaluated, Alloc<'static>>,
     index: Option<ConstsIndex<'n>>,
-    unit: Option<(PortableTys<'static>, Layouts<Alloc<'static>>, Codes<Alloc<'static>>)>,
+    unit: Option<(PortableTys<'static>, Layouts<Alloc<'static>>)>,
     /// Separate 32-bit layout table for crates whose `target_pointer_width` is `"32"` (e.g.
     /// `Side::Macro` on `wasm32-wasip1`) so `size_of::<usize>()` evaluates to `4` without
     /// colliding with 64-bit `Layouts` entries over the shared `PortableTys`.
@@ -1023,6 +1034,92 @@ impl<'n, S: NamesSource<'n>> ConstWorld for ConstsWorld<'_, '_, 'n, S> {
     }
 }
 
+impl<'n, S: NamesSource<'n>> blaze_body_eval::BodyWorld for ConstsWorld<'_, '_, 'n, S> {
+    fn verified(&self, item: ItemKey) -> Fetch<Option<blaze_body_eval::Bodied<'_>>> {
+        let find = |owner: ItemKey| -> Option<&ConstBody<'n>> {
+            let &idx = self.tables?.body_by_key.get(&owner)?;
+            self.bodies.get(idx)
+        };
+        if let Some(entry) = self.tables.and_then(|t| t.body_roots.get(&item).copied()) {
+            if let Some(pre) = self.prechecked.filter(|p| p.owner == entry.owner)
+                && let Some(pl) = self.tables.and_then(|t| t.prechecked_lits.get(&entry.owner))
+            {
+                let body = pl
+                    .anons
+                    .iter()
+                    .find(|(e, _)| *e == entry.binding)
+                    .map(|(_, body)| body)
+                    .or_else(|| pl.promoted.iter().find(|(e, _)| *e == entry.binding).map(|(_, body)| body));
+                let Some(body) = body else { return Err(Missing) };
+                let Ok(verified) = blaze_body::verify(body) else { return Ok(None) };
+                return Ok(Some(blaze_body_eval::Bodied { item, body: verified, types: pre.checked.types.view() }));
+            }
+            let Some(b) = find(entry.owner) else { return Err(Missing) };
+            let body = b
+                .anons
+                .iter()
+                .find(|(e, _)| *e == entry.binding)
+                .map(|(_, body)| body)
+                .or_else(|| b.promoted.iter().find(|(e, _)| *e == entry.binding).map(|(_, body)| body));
+            let Some(body) = body else { return Err(Missing) };
+            let Ok(verified) = blaze_body::verify(body) else { return Ok(None) };
+            return Ok(Some(blaze_body_eval::Bodied { item, body: verified, types: b.checked.types.view() }));
+        }
+        if let Some(pre) = self.prechecked.filter(|p| p.owner == item)
+            && let Some(pl) = self.tables.and_then(|t| t.prechecked_lits.get(&item))
+        {
+            let Ok(verified) = blaze_body::verify(&pl.body) else { return Ok(None) };
+            return Ok(Some(blaze_body_eval::Bodied { item, body: verified, types: pre.checked.types.view() }));
+        }
+        let Some(b) = find(item) else { return Err(Missing) };
+        let Ok(verified) = blaze_body::verify(&b.body) else { return Ok(None) };
+        Ok(Some(blaze_body_eval::Bodied { item, body: verified, types: b.checked.types.view() }))
+    }
+
+    fn drop_glue(
+        &self,
+        _ty: tc::PTy,
+        _ground: &mut PortableTys<'_>,
+        _scratch: Alloc<'_>,
+    ) -> Result<blaze_body_eval::DropGlue, Refusal<'static>> {
+        Ok(blaze_body_eval::DropGlue::Nothing)
+    }
+
+    fn promoted(&self, owner: ItemKey, borrow: ExprId) -> Fetch<Option<blaze_body_eval::Bodied<'_>>> {
+        if let Some(pre) = self.prechecked.filter(|p| p.owner == owner)
+            && let Some(pl) = self.tables.and_then(|t| t.prechecked_lits.get(&owner))
+        {
+            let Some((_, body)) = pl.promoted.iter().find(|(e, _)| *e == borrow) else { return Ok(None) };
+            let Ok(verified) = blaze_body::verify(body) else { return Ok(None) };
+            return Ok(Some(blaze_body_eval::Bodied { item: owner, body: verified, types: pre.checked.types.view() }));
+        }
+        let Some(&idx) = self.tables.and_then(|t| t.body_by_key.get(&owner)) else { return Ok(None) };
+        let Some(b) = self.bodies.get(idx) else { return Ok(None) };
+        let Some((_, body)) = b.promoted.iter().find(|(e, _)| *e == borrow) else { return Ok(None) };
+        let Ok(verified) = blaze_body::verify(body) else { return Ok(None) };
+        Ok(Some(blaze_body_eval::Bodied { item: owner, body: verified, types: b.checked.types.view() }))
+    }
+
+    fn anon(&self, owner: ItemKey, block: ExprId) -> Fetch<Option<blaze_body_eval::Bodied<'_>>> {
+        if let Some(pre) = self.prechecked.filter(|p| p.owner == owner)
+            && let Some(pl) = self.tables.and_then(|t| t.prechecked_lits.get(&owner))
+        {
+            let Some((_, body)) = pl.anons.iter().find(|(e, _)| *e == block) else { return Ok(None) };
+            let Ok(verified) = blaze_body::verify(body) else { return Ok(None) };
+            return Ok(Some(blaze_body_eval::Bodied { item: owner, body: verified, types: pre.checked.types.view() }));
+        }
+        let Some(&idx) = self.tables.and_then(|t| t.body_by_key.get(&owner)) else { return Ok(None) };
+        let Some(b) = self.bodies.get(idx) else { return Ok(None) };
+        let Some((_, body)) = b.anons.iter().find(|(e, _)| *e == block) else { return Ok(None) };
+        let Ok(verified) = blaze_body::verify(body) else { return Ok(None) };
+        Ok(Some(blaze_body_eval::Bodied { item: owner, body: verified, types: b.checked.types.view() }))
+    }
+
+    fn is_mut_static(&self, item: ItemKey) -> bool {
+        matches!(self.store.statics.get(&item), Some(&tc::Mutbl::Mut))
+    }
+}
+
 impl<'n, S: NamesSource<'n>> ConstsWorld<'_, '_, 'n, S> {
     fn lang_trait_method(&self, lang: tc::LangItem, name: &str) -> blaze_consteval::FnTraitMethod {
         use blaze_consteval::FnTraitMethod::{Absent, Found, Pending};
@@ -1238,7 +1335,7 @@ impl<'n> Consts<'n> {
     /// key, or its arguments do not copy (a full table): the builder refuses by name.
     pub fn fn_instance(&self, key: blaze_build::InstanceKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> Option<blaze_build::Instance> {
         let instance = self.index.as_ref()?.fn_by_key.get(&key).copied()?;
-        let (unit, _, _) = self.unit.as_ref()?;
+        let (unit, _) = self.unit.as_ref()?;
         let from = unit.view();
         let args = from.list(instance.args).ok()?;
         let args = super::const_at::copy_ground(from, args, ground, scratch).ok()?;
@@ -1250,7 +1347,7 @@ impl<'n> Consts<'n> {
     /// ground table into `ground`: the seam's `FrontEnd::const_vtable_ref`.
     pub fn vtable_ref(&self, key: blaze_build::vtable::VtableKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> Option<blaze_build::vtable::VtableRef> {
         let vtable = self.index.as_ref()?.vtable_by_key.get(&key).copied()?;
-        let (unit, _, _) = self.unit.as_ref()?;
+        let (unit, _) = self.unit.as_ref()?;
         let from = unit.view();
         let concrete_list = super::const_at::copy_ground(from, &[vtable.concrete], ground, scratch).ok()?;
         let concrete = *ground.view().list(concrete_list).ok()?.first()?;
@@ -1263,9 +1360,9 @@ impl<'n> Consts<'n> {
     /// one list of it.
     /// `alloc` is the store's: the unit's tables are kept with the evaluator.
     fn args_in_unit(&mut self, item: ItemKey, from: tc::PTys<'_>, args: &[tc::PTy], alloc: Alloc<'static>, scratch: Alloc<'_>) -> Result<List, ConstFail> {
-        let (mut ground, layout, codes) = self.unit.take().unwrap_or_else(|| (PortableTys::new_in(alloc), Layouts::new_in(alloc), Codes::new_in(alloc)));
+        let (mut ground, layout) = self.unit.take().unwrap_or_else(|| (PortableTys::new_in(alloc), Layouts::new_in(alloc)));
         let list = super::const_at::copy_ground(from, args, &mut ground, scratch).map_err(|why| ConstFail::Eval(format!("constant {item:?}: its arguments: {why}").into_boxed_str()));
-        self.unit = Some((ground, layout, codes));
+        self.unit = Some((ground, layout));
         list
     }
 
@@ -1539,7 +1636,7 @@ impl<'n> Consts<'n> {
             Root::Body { owner, .. } => owner,
             _ => item,
         });
-        let (mut ground, mut layout_64, mut codes) = self.unit.take().unwrap_or_else(|| (PortableTys::new_in(alloc), Layouts::new_in(alloc), Codes::new_in(alloc)));
+        let (mut ground, mut layout_64) = self.unit.take().unwrap_or_else(|| (PortableTys::new_in(alloc), Layouts::new_in(alloc)));
         let mut layout_32 = if ptr_bytes == 4 {
             Some(self.layout_32.take().unwrap_or_else(|| Layouts::with_ptr_bytes_in(4, alloc)))
         } else {
@@ -1553,7 +1650,7 @@ impl<'n> Consts<'n> {
         let (item, root_args) = match root {
             Ok(root) => root,
             Err(e) => {
-                self.unit = Some((ground, layout_64, codes));
+                self.unit = Some((ground, layout_64));
                 if let Some(l32) = layout_32 {
                     self.layout_32 = Some(l32);
                 }
@@ -1566,7 +1663,7 @@ impl<'n> Consts<'n> {
         if let Some(done) = self.record_by_instance(instance) {
             r.store.maps.read_inputs(done.inputs.as_ref());
             let key = done.record.key;
-            self.unit = Some((ground, layout_64, codes));
+            self.unit = Some((ground, layout_64));
             if let Some(l32) = layout_32 {
                 self.layout_32 = Some(l32);
             }
@@ -1625,7 +1722,8 @@ impl<'n> Consts<'n> {
                 definers,
             };
             let layout = layout_32.as_mut().unwrap_or(&mut layout_64);
-            let answer = value_of(&world, layout, &mut codes, n.item, n.args, &mut ground, Limits::DEFAULT, alloc);
+            let answer = blaze_body_eval::eval_body_record(&world, layout, &mut ground, n.item, n.args, Limits::DEFAULT, alloc)
+                .map_err(|e| e.into_const_error());
             let selected = world.selected.take();
             // A call refused by its callee's kind: the refusal carries what `fn_kind` said
             // (`None`: a head read without `const`; `Some(fact)`: a fact front2 does not hold).
@@ -1754,7 +1852,7 @@ impl<'n> Consts<'n> {
                 break;
             }
         }
-        self.unit = Some((ground, layout_64, codes));
+        self.unit = Some((ground, layout_64));
         if let Some(l32) = layout_32 {
             self.layout_32 = Some(l32);
         }
@@ -1792,7 +1890,10 @@ impl<'n> Consts<'n> {
                     let tv = pre.body.typeck.view(tys);
                     self.closures.get_or_insert_with(|| crate::run::ClosureTable::new(alloc)).add(&tv, pre.checked, generics, alloc);
                 }
-                self.ensure_index(alloc).prechecked_lits.insert(owner, PrecheckedLits { text, hash, lits });
+                let store_alloc = r.store.tys.alloc();
+                let body = lower_const_ir(r, pre.body, pre.checked, None, None, store_alloc)?;
+                let (anons, promoted) = lower_const_sub_bodies(r, pre.body, pre.checked, store_alloc)?;
+                self.ensure_index(alloc).prechecked_lits.insert(owner, PrecheckedLits { text, hash, lits, body, anons, promoted });
             }
             let has_root = self.index.as_ref().is_some_and(|ix| ix.body_roots.contains_key(&key));
             if !has_root {
@@ -1873,8 +1974,69 @@ impl<'n> Consts<'n> {
             let view = lowered.typeck.view(tys);
             self.closures.get_or_insert_with(|| crate::run::ClosureTable::new(alloc)).add(&view, &checked, generics, alloc);
         }
-        Ok(ConstBody { key: item, inputs: None, text, hash: hash_text(text), typeck: lowered.typeck, tys: lowered.tys, checked, lits })
+        let store_alloc = r.store.tys.alloc();
+        let body = lower_const_ir(r, &lowered, &checked, None, None, store_alloc)?;
+        let (anons, promoted) = lower_const_sub_bodies(r, &lowered, &checked, store_alloc)?;
+        Ok(ConstBody { key: item, inputs: None, text, hash: hash_text(text), typeck: lowered.typeck, tys: lowered.tys, checked, lits, body, anons, promoted })
     }
+}
+
+/// Lowers every anonymous const block and promoted borrow of a checked body to its own
+/// verified body (root overridden, no parameters), for body-eval's nested evaluation.
+fn lower_const_sub_bodies<'n, S: NamesSource<'n>>(
+    r: &mut Records<'_, 'n, S>,
+    body: &super::body::Body<'n>,
+    checked: &Checked<'_>,
+    alloc: Alloc<'static>,
+) -> Result<
+    (
+        Vec<(ExprId, blaze_body::Body<Alloc<'static>>), Alloc<'static>>,
+        Vec<(ExprId, blaze_body::Body<Alloc<'static>>), Alloc<'static>>,
+    ),
+    ConstFail,
+> {
+    let mut anons: Vec<(ExprId, blaze_body::Body<Alloc<'static>>), Alloc<'static>> = Vec::new_in(alloc);
+    for (i, x) in body.typeck.exprs.iter().enumerate() {
+        if !matches!(x, tc::Expr::ConstBlock { .. }) {
+            continue;
+        }
+        let Ok(id) = u32::try_from(i) else { continue };
+        let id = ExprId(id);
+        let b = lower_const_ir(r, body, checked, Some(id), Some(id), alloc)?;
+        anons.push((id, b));
+    }
+    let mut promoted: Vec<(ExprId, blaze_body::Body<Alloc<'static>>), Alloc<'static>> = Vec::new_in(alloc);
+    for &borrow in checked.promoted.iter() {
+        let Ok(entry) = resolve_body_root(body.owner, BodyRoot::Promoted(borrow), &body.typeck, checked) else {
+            continue;
+        };
+        let b = lower_const_ir(r, body, checked, Some(entry.root), entry.skip_adjusts, alloc)?;
+        promoted.push((borrow, b));
+    }
+    Ok((anons, promoted))
+}
+
+/// Lowers a checked constant body to blaze-body's verified form, optionally from a const-block
+/// or promoted-borrow root with its adjustment rows skipped.
+fn lower_const_ir<'n, 'a, S: NamesSource<'n>>(
+    r: &mut Records<'_, 'n, S>,
+    body: &super::body::Body<'n>,
+    done: &Checked<'_>,
+    root: Option<ExprId>,
+    skip_adjusts: Option<ExprId>,
+    alloc: Alloc<'a>,
+) -> Result<blaze_body::Body<Alloc<'a>>, ConstFail> {
+    let ir = super::project::lower_effect_ir_root(r, body, done, root, skip_adjusts, None, alloc).map_err(|e| {
+        let why = match e {
+            super::project::EffectLowerError::Lower(e) => format!("{e:?}"),
+            super::project::EffectLowerError::TypeTable(e) => format!("{e:?}"),
+        };
+        ConstFail::Eval(format!("lowering body {:#x} for const eval: {why}", body.owner.0).into_boxed_str())
+    })?;
+    blaze_body::verify(&ir).map_err(|e| {
+        ConstFail::Eval(format!("verifying lowered body {:#x} for const eval: {e:?}", body.owner.0).into_boxed_str())
+    })?;
+    Ok(ir)
 }
 
 fn body_types<'a>(tys: &'a tc::OwnTys<'_>, store: &'a Store<'_>) -> tc::PTys<'a> {
@@ -1911,7 +2073,7 @@ fn resolve_body_root(owner: ItemKey, at: BodyRoot, typeck: &TypeckBody<'_>, chec
                 // `bytes!("...").to_vec()` puts `Bytes::deref` + autoref on the `const { .. }`
                 // receiver); the const block's own record is its unadjusted value, and the
                 // builder applies `block`'s adjustments after loading it (blaze-build walk.rs).
-                Ok(BodyRootEntry { owner, root: block, skip_adjusts: Some(block) })
+                Ok(BodyRootEntry { owner, binding: block, root: block, skip_adjusts: Some(block) })
             }
             _ => Err(ConstFail::NotConstBlock { owner, block }),
         },
@@ -1922,12 +2084,12 @@ fn resolve_body_root(owner: ItemKey, at: BodyRoot, typeck: &TypeckBody<'_>, chec
                 return Err(ConstFail::NotPromoted { owner, borrow });
             }
             match usize::try_from(borrow.0).ok().and_then(|i| typeck.exprs.get(i)) {
-                Some(&tc::Expr::Ref { operand, .. }) => Ok(BodyRootEntry { owner, root: operand, skip_adjusts: None }),
+                Some(&tc::Expr::Ref { operand, .. }) => Ok(BodyRootEntry { owner, binding: borrow, root: operand, skip_adjusts: None }),
                 Some(&tc::Expr::Index { base, .. }) => {
                     // A promoted shared index base (`&[("/b", B)][..]`, `Checked::promoted`
                     // names the `Expr::Index`): the promoted value is `base` before its
                     // array-to-slice/deref adjustments.
-                    Ok(BodyRootEntry { owner, root: base, skip_adjusts: Some(base) })
+                    Ok(BodyRootEntry { owner, binding: borrow, root: base, skip_adjusts: Some(base) })
                 }
                 Some(_) => {
                     // A promoted autoref (`AdjustKind::Borrow { raw: false }` at index 0 —
@@ -1948,7 +2110,7 @@ fn resolve_body_root(owner: ItemKey, at: BodyRoot, typeck: &TypeckBody<'_>, chec
                     {
                         return Err(ConstFail::NotPromoted { owner, borrow });
                     }
-                    Ok(BodyRootEntry { owner, root: borrow, skip_adjusts: Some(borrow) })
+                    Ok(BodyRootEntry { owner, binding: borrow, root: borrow, skip_adjusts: Some(borrow) })
                 }
                 None => Err(ConstFail::NotPromoted { owner, borrow }),
             }

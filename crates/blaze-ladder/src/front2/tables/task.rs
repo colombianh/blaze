@@ -2858,7 +2858,7 @@ impl<F: blaze_flow_lower::Facts> blaze_flow_lower::Facts for KeepFacts<'_, F> {
         blaze_flow_lower::Answer::absent()
     }
     fn constant_initializer(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+        self.flow.constant_initializer()
     }
     fn fn_binders(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
         blaze_flow_lower::Answer::have(())

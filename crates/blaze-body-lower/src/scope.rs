@@ -212,7 +212,7 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
                 self.b.terminate(StmtKind::Drop { place: x.place, target: next, unwind }, span);
                 self.b.start(next);
             }
-            if x.storage {
+            if x.storage && !self.const_context {
                 self.b.push(StmtKind::StorageDead(x.local), span);
             }
         }
@@ -239,7 +239,7 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
                 self.b.terminate(StmtKind::Drop { place: x.place, target: next, unwind }, span);
                 self.b.start(next);
             }
-            if x.storage {
+            if x.storage && !self.const_context {
                 self.b.push(StmtKind::StorageDead(x.local), span);
             }
         }
@@ -264,7 +264,7 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
                 self.b.terminate(StmtKind::Drop { place: x.place, target: next, unwind }, span);
                 self.b.start(next);
             }
-            if x.storage {
+            if x.storage && !self.const_context {
                 self.b.push(StmtKind::StorageDead(x.local), span);
             }
         }

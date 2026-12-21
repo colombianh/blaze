@@ -173,6 +173,11 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
     }
 
     fn into_inner(&mut self, dest: Place, e: ExprId) -> Result<(), LowerError> {
+        if self.root_block == Some(e)
+            && let Expr::ConstBlock { stmts, tail, .. } = self.expr(e)?
+        {
+            return self.block_into(dest, e, stmts, tail);
+        }
         let (lo, hi) = self.adjust_rows(e);
         if hi > lo && matches!(self.adjust(lo), Some((AdjustKind::NeverToAny, _))) {
             // A diverging expression: nothing is written; the code after it is not reached.
@@ -213,13 +218,13 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
 
     /// Whether the checker promoted borrow or autoref `e` (`Checked::promoted`, sorted).
     pub(crate) fn is_promoted(&self, e: ExprId) -> bool {
-        !crate::fact_or_none::<()>(self.facts.constant_initializer()).is_some() && self.ck.promoted.binary_search_by_key(&e.0, |x| x.0).is_ok()
+        !self.const_context && self.ck.promoted.binary_search_by_key(&e.0, |x| x.0).is_ok()
     }
 
     /// Whether `e` is a promoted borrow inside a `const`/`static` initializer whose temporary
     /// gets `'static` lifetime (stays alive until root return interns it into `Origin::Data`).
     fn is_const_promoted(&self, e: ExprId) -> bool {
-        crate::fact_or_none::<()>(self.facts.constant_initializer()).is_some() && self.ck.promoted.binary_search_by_key(&e.0, |x| x.0).is_ok()
+        self.const_context && self.ck.promoted.binary_search_by_key(&e.0, |x| x.0).is_ok()
     }
 
     /// Lowers `e`'s leading adjustment at `lo` when `e` is promoted (`Checked::promoted`):

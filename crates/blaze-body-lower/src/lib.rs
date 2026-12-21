@@ -299,14 +299,35 @@ pub fn lower<A: Allocator + Copy, F: BodyFacts>(
     facts: &F,
     alloc: A,
 ) -> Result<Body<A>, LowerError> {
-    if body.coroutine.is_some()
-        && !matches!(body.exprs.get(body.root.ix()), Some(Expr::AsyncBlock { .. }))
-    {
-        return Err(LowerError { construct: Construct::Coroutine, at: At::Body, range: range_of(body, body.root) });
+    lower_root(body, ck, facts, None, None, alloc)
+}
+
+/// Lowers a checked body from an overridden root (an anonymous const block or promoted borrow,
+/// with no parameters) and skips the adjustment rows of `skip_adjusts` (an expression whose
+/// adjustments belong to its enclosing context).
+pub fn lower_root<A: Allocator + Copy, F: BodyFacts>(
+    body: &BodyView<'_>,
+    ck: &Checked<'_>,
+    facts: &F,
+    root: Option<ExprId>,
+    skip_adjusts: Option<ExprId>,
+    alloc: A,
+) -> Result<Body<A>, LowerError> {
+    let mut view = *body;
+    if let Some(root) = root {
+        view.root = root;
+        view.params = &[];
     }
-    let mut l = Lower::new(body, ck, facts, alloc);
+    if view.coroutine.is_some()
+        && !matches!(view.exprs.get(view.root.ix()), Some(Expr::AsyncBlock { .. }))
+    {
+        return Err(LowerError { construct: Construct::Coroutine, at: At::Body, range: range_of(&view, view.root) });
+    }
+    let root_block = root.filter(|&r| matches!(view.exprs.get(r.ix()), Some(Expr::ConstBlock { .. })));
+    let const_context = root.is_some() || fact_or_none::<()>(facts.constant_initializer()).is_some();
+    let mut l = Lower::new_with_skip(&view, ck, facts, skip_adjusts, root_block, const_context, alloc);
     l.fn_frame()?;
-    let root = body.root;
+    let root = view.root;
     l.finish(root)
 }
 
@@ -405,10 +426,23 @@ pub(crate) struct Lower<'b, 'v, 'c, F, A: Allocator + Copy> {
     pub(crate) fmt_templates: Vec<FmtTemplateRow, A>,
     pub(crate) fmt_data: Vec<u8, A>,
     pub(crate) depth: u32,
+    /// The expression whose adjustment rows are skipped in this lowering (const block/promoted root).
+    pub(crate) skip_adjusts: Option<ExprId>,
+    /// The root expression when it is a const block lowered as its own statements, not an
+    /// inline anon-const load.
+    pub(crate) root_block: Option<ExprId>,
+    /// A const/static initializer, const block or promoted operand: temporaries are extended
+    /// to the end of the constant, so their storage is not ended before the root returns.
+    pub(crate) const_context: bool,
 }
 
 impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
     pub(crate) fn new(body: &'b BodyView<'v>, ck: &'b Checked<'c>, facts: &'b F, alloc: A) -> Self {
+        let const_context = fact_or_none::<()>(facts.constant_initializer()).is_some();
+        Self::new_with_skip(body, ck, facts, None, None, const_context, alloc)
+    }
+
+    pub(crate) fn new_with_skip(body: &'b BodyView<'v>, ck: &'b Checked<'c>, facts: &'b F, skip_adjusts: Option<ExprId>, root_block: Option<ExprId>, const_context: bool, alloc: A) -> Self {
         let mut break_targets = Vec::new_in(alloc);
         for x in body.exprs.iter() {
             match *x {
@@ -463,6 +497,9 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
             fmt_templates: Vec::new_in(alloc),
             fmt_data: Vec::new_in(alloc),
             depth: 0,
+            skip_adjusts,
+            root_block,
+            const_context,
             alloc,
         }
     }
@@ -660,6 +697,9 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
 
     /// The rows of `Checked::adjusts` for `e`, in the order they apply.
     pub(crate) fn adjust_rows(&self, e: ExprId) -> (usize, usize) {
+        if self.skip_adjusts == Some(e) {
+            return (0, 0);
+        }
         let col = self.ck.adjusts.column::<0>();
         let lo = col.partition_point(|x| *x < e);
         let hi = col.partition_point(|x| *x <= e);
