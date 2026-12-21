@@ -101,7 +101,7 @@ pub fn self_shown<P: crate::seam::FrontEnd>(program: &P, v: PTys<'_>, args: List
         _ => None,
     });
     match adt {
-        Some(key) => match blaze_flow_lower::fact_or_none::<Box<str>>(program.item_named(key)) {
+        Some(key) => match blaze_flow_lower::fact_or_none::<Box<str>, _>(program.item_named(key)) {
             Some(path) => format!("{form} `{path}`").into_boxed_str(),
             None => format!("{form} {:#x}", key.0).into_boxed_str(),
         },

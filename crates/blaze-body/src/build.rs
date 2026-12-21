@@ -407,6 +407,8 @@ impl<A: Allocator + Copy> BodyBuilder<A> {
                 asms: Vec::new_in(alloc),
                 asm_pieces: Vec::new_in(alloc),
                 asm_ops: Vec::new_in(alloc),
+                fmt_templates: Vec::new_in(alloc),
+                fmt_data: Vec::new_in(alloc),
                 table: None,
             },
             filled: Vec::new_in(alloc),
@@ -431,6 +433,12 @@ impl<A: Allocator + Copy> BodyBuilder<A> {
     /// The body as built so far, to read.
     pub fn body(&self) -> &Body<A> {
         &self.body
+    }
+
+    /// Installs the body's `format_args!` template tables (lowered beside the body rows).
+    pub fn set_fmt_tables(&mut self, templates: &[crate::body::FmtTemplateRow], data: &[u8]) {
+        self.body.fmt_templates.extend_from_slice(templates);
+        self.body.fmt_data.extend_from_slice(data);
     }
 
     /// Copies the overlay type columns (`ty_base`, `list_base`, `tys`, `ty_lists`) from `from`

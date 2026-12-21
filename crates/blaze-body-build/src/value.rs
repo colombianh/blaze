@@ -1335,9 +1335,7 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                 let usize_ty = self.b.usize_ty();
                 V::One(self.b.iconst(usize_ty, u128::from(off)))
             }
-            BodyValue::FormatArgs { .. } => {
-                return Err(self.unsupported("`format_args!` value construction in LIR builder"));
-            }
+            BodyValue::FormatArgs { template, args } => return self.format_args(dest, dlay, template, args),
         };
         self.write(dest, x, dlay)
     }

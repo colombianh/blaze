@@ -419,6 +419,32 @@ fn run_in(
     (res, rec)
 }
 
+/// CONTROL (D156 `OneRuleDropOne`): an emit seam that drops one chosen outlives edge of a
+/// call. A known-rejected body whose rejection depends on exactly that obligation is then
+/// accepted: the oracle's planted bug, asserted to change the verdict (rule 23).
+struct OneRuleDropOne<'a> {
+    inner: &'a mut Rec,
+    drop_from: u32,
+    drop_to: u32,
+    dropped: bool,
+}
+
+impl Constraints for OneRuleDropOne<'_> {
+    fn subset(&mut self, a: Origin, b: Origin) {
+        if !self.dropped && a.0 == self.drop_from && b.0 == self.drop_to {
+            self.dropped = true;
+            return;
+        }
+        self.inner.subset(a, b);
+    }
+    fn outlives_static(&mut self, a: Origin) {
+        self.inner.outlives_static(a);
+    }
+    fn fresh(&mut self, kind: Kind) -> Origin {
+        self.inner.fresh(kind)
+    }
+}
+
 /// CONTROL: an adapter that answers 1 for every opaque (today's flow lowering).
 struct Lying<'a>(Columns<'a>);
 
@@ -959,6 +985,20 @@ fn mut_reference_is_invariant() {
     assert_eq!(res, Ok(()));
     assert_eq!(set(&rec), pairs(&[(0, 101), (1, 100), (2, 100), (100, 101)]));
     assert!(!rejects(&rec, &[2], &[1]), "the invariance is the cause of the rejection");
+
+    // OneRuleDropOne (D156 oracle control): dropping the call's `2: 100` obligation makes the
+    // known-rejected body accepted, so the oracle can catch a missing constraint.
+    let origins: SVec<Origin> = (0..3).map(Origin).collect_in(alloc());
+    let mut dropped_rec = Rec { subsets: SVec::new_in(alloc()), statics: SVec::new_in(alloc()), placeholders: SVec::new_in(alloc()), next: 100 };
+    let dropped = {
+        let mut one = OneRuleDropOne { inner: &mut dropped_rec, drop_from: 2, drop_to: 100, dropped: false };
+        let mut cx = Cx { types: &cols, sig_types: &cols, selected: &Sel::default(), owner: &Own::default(), origins: &origins, out: &mut one };
+        let res = call(&mut cx, Callee::Fn(sig), no_generics(), &args, arg(unit, 3, 0), alloc());
+        (res, one.dropped)
+    };
+    assert_eq!(dropped.0, Ok(()));
+    assert!(dropped.1, "OneRuleDropOne must have removed the planted obligation");
+    assert!(!rejects(&dropped_rec, &[2], &[1]), "ONERULE-DROP-ONE: with one call obligation dropped the rejected body is accepted");
 }
 
 // ---------------------------------------------------------------------------------------------

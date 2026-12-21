@@ -623,6 +623,9 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
         self.b.terminate(StmtKind::Return, span);
         self.fill_cleanups(span);
         let range = range_of(self.body, root);
+        let templates = core::mem::replace(&mut self.fmt_templates, Vec::new_in(self.alloc));
+        let data = core::mem::replace(&mut self.fmt_data, Vec::new_in(self.alloc));
+        self.b.set_fmt_tables(&templates, &data);
         self.b.finish().map_err(|e| LowerError { construct: Construct::Build(e), at: At::Body, range })
     }
 

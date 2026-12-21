@@ -436,6 +436,15 @@ impl<A: Allocator + Clone> Run<'_, A> {
             return Err(self.refuse(inst, "a pointer operand that holds no pointer"));
         };
         if slot != Val::NO_SLOT {
+            if op == Op::PtrAddr {
+                // `addr` discards provenance: a slot has no concrete address, but any pointer into a
+                // live allocation is non-null, so give it a deterministic synthetic nonzero address
+                // (distinct per slot/offset) for the `assume(addr != 0)` checks a body emits.
+                let bits = self.view.head.ptr_bits;
+                let shifted = (u128::from(slot) + 1) << (bits / 2).max(1);
+                let raw = shifted.wrapping_add(offset as u128) & mask(bits);
+                return Ok(Val::Int(if raw == 0 { 1 } else { raw }));
+            }
             return Err(self.refuse(inst, "the address of a slot's pointer: a slot has no address"));
         }
         match op {

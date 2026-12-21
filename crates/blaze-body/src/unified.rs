@@ -24,7 +24,7 @@ use core::alloc::Allocator;
 use core::cell::Cell;
 use core::mem::offset_of;
 
-use crate::body::{BodyRef, Callee, CalleeId, Const, ConstKind, NONE, Table, TyError};
+use crate::body::{BodyRef, Callee, CalleeId, Const, ConstKind, FmtTemplateRow, NONE, Table, TyError};
 use crate::code::{TyWords, decode_ty, encode_ty, join, split, ty_children};
 use crate::record::{BodyRoot, EncodeError, OpenError, body_of, write_root};
 use crate::verify::{Verified, VerifyError, verified_from_segment, verify_ref};
@@ -165,18 +165,6 @@ blaze_format_core::record! {
     pub struct OpaqueEntry: 1 {
         pub key: [u32; 4],
         pub hidden_ty: u32,
-    }
-}
-
-blaze_format_core::record! {
-    /// Template metadata row for `Value::FormatArgs { template, args }`.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-    pub struct FmtTemplateRow: 1 {
-        pub literals_start: u32,
-        pub literals_len: u32,
-        pub pieces_start: u32,
-        pub pieces_len: u32,
-        pub flags: u32,
     }
 }
 
@@ -1271,6 +1259,8 @@ fn write_sub_bodies<A: Allocator>(
         asms: Placed,
         asm_pieces: Placed,
         asm_ops: Placed,
+        fmt_templates: Placed,
+        fmt_data: Placed,
     }
     let mut placed: Vec<PlacedBody, A> = Vec::with_capacity_in(bodies.len(), alloc);
     for b in bodies {
@@ -1299,6 +1289,8 @@ fn write_sub_bodies<A: Allocator>(
             asms: Placed::push(out, b.asms),
             asm_pieces: Placed::push(out, b.asm_pieces),
             asm_ops: Placed::push(out, b.asm_ops),
+            fmt_templates: Placed::push(out, b.fmt_templates),
+            fmt_data: Placed::push(out, b.fmt_data),
         });
     }
     let first_at = out.next::<BodyRoot>();
@@ -1336,6 +1328,8 @@ fn write_sub_bodies<A: Allocator>(
             asms: br_reach(pb.asms, at, offset_of!(BodyRoot, asms), Table::Asms)?,
             asm_pieces: br_reach(pb.asm_pieces, at, offset_of!(BodyRoot, asm_pieces), Table::AsmPieces)?,
             asm_ops: br_reach(pb.asm_ops, at, offset_of!(BodyRoot, asm_ops), Table::AsmOps)?,
+            fmt_templates: br_reach(pb.fmt_templates, at, offset_of!(BodyRoot, fmt_templates), Table::FmtTemplates)?,
+            fmt_data: br_reach(pb.fmt_data, at, offset_of!(BodyRoot, fmt_data), Table::FmtData)?,
         };
         let _ = out.push(&r);
     }

@@ -245,7 +245,6 @@ dependencies = [
  "blaze-flow-lower",
  "blaze-ids",
  "blaze-own",
- "blaze-sim",
  "blaze-typeck",
 ]
 

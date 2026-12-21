@@ -2810,19 +2810,73 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
     }
 
     /// Lowers `format_args!(..)` into `Value::FormatArgs { template, args }`, evaluating each
-    /// argument left-to-right and borrowing it into the argument operand list.
+    /// argument once left-to-right and producing one shared-reference operand per use row in
+    /// the row's order. A `FmtTrait::Count` use takes the checker's `&usize` adjustment result;
+    /// a value use its `&T`. An argument used both as a value and as a count gets two operands
+    /// from one evaluation (its initial `&T` and the end of its deref chain, `&usize`).
     fn format_args_into(&mut self, dest: Place, e: ExprId, args: List, uses: List) -> Result<(), LowerError> {
         let span = self.span(e);
         let ids = self.exprs_in(args, e)?;
         let Some(use_rows) = self.body.fmt_uses.get(uses.range()) else {
             return self.refuse(Construct::Malformed, e);
         };
-        let mut arg_ops: Vec<Operand, A> = Vec::with_capacity_in(ids.len(), self.alloc);
-        for &arg in ids {
-            arg_ops.push(self.borrowed(arg, Mutbl::Not)?);
+        let mut use_ops: Vec<Option<Operand>, A> = Vec::with_capacity_in(use_rows.len(), self.alloc);
+        use_ops.resize(use_rows.len(), None);
+        for (aidx, &arg) in ids.iter().enumerate() {
+            let Ok(aidx_u32) = u32::try_from(aidx) else {
+                return self.refuse(Construct::Malformed, e);
+            };
+            let mut indices: Vec<usize, A> = Vec::new_in(self.alloc);
+            for (ui, u) in use_rows.iter().enumerate() {
+                if u.arg == aidx_u32 {
+                    indices.push(ui);
+                }
+            }
+            let has_count = indices.iter().any(|&ui| use_rows[ui].trait_ == blaze_typeck::FmtTrait::Count);
+            let has_value = indices.iter().any(|&ui| use_rows[ui].trait_ != blaze_typeck::FmtTrait::Count);
+            if indices.is_empty() {
+                // Still evaluated for its side effects, as the walk does for every argument.
+                self.val(arg)?;
+                continue;
+            }
+            let (lo, hi) = self.adjust_rows(arg);
+            let dual = has_count
+                && has_value
+                && (lo..hi).any(|i| matches!(self.adjust(i), Some((AdjustKind::Deref { .. }, _))));
+            if dual {
+                let mut v = self.val_prefix(arg, lo, lo)?;
+                let mut value_op = None;
+                for i in lo..hi {
+                    let Some((k, to)) = self.adjust(i) else {
+                        return self.refuse(Construct::Malformed, arg);
+                    };
+                    v = self.apply(v, k, to, arg)?;
+                    if i == lo {
+                        value_op = Some(self.use_val(v, arg)?);
+                    }
+                }
+                let count_op = self.use_val(v, arg)?;
+                let Some(value_op) = value_op else {
+                    return self.refuse(Construct::Malformed, arg);
+                };
+                for &ui in &indices {
+                    use_ops[ui] = Some(if use_rows[ui].trait_ == blaze_typeck::FmtTrait::Count { count_op } else { value_op });
+                }
+            } else {
+                let v = self.val(arg)?;
+                let op = self.use_val(v, arg)?;
+                for &ui in &indices {
+                    use_ops[ui] = Some(op);
+                }
+            }
         }
         let pieces_start = u32::try_from(self.fmt_data.len()).unwrap_or(u32::MAX);
-        for u in use_rows {
+        let mut arg_ops: Vec<Operand, A> = Vec::with_capacity_in(use_rows.len(), self.alloc);
+        for (ui, u) in use_rows.iter().enumerate() {
+            let Some(op) = use_ops[ui] else {
+                return self.refuse(Construct::Malformed, e);
+            };
+            arg_ops.push(op);
             self.fmt_data.extend_from_slice(&u.arg.to_le_bytes());
             let tag = match u.trait_ {
                 blaze_typeck::FmtTrait::Display => 0u8,
@@ -2845,7 +2899,7 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
             literals_len: 0,
             pieces_start,
             pieces_len,
-            flags: 0,
+            flags: e.0,
         });
         let ops = self.b.operands(&arg_ops);
         self.b.assign(dest, Value::FormatArgs { template, args: ops }, span);

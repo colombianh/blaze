@@ -275,7 +275,7 @@ pub struct Subst<'g, 't> {
 /// them, until the body form carries the values itself.
 /// D225: the query-answer vocabulary, re-exported for `Adts` implementors and callers in
 /// crates that sit on `blaze-build` (their signatures name these exact types).
-pub use blaze_flow_lower::fact_or_none;
+pub use blaze_query::fact_or_none;
 pub use blaze_flow_lower::HeadNeed;
 pub use blaze_query::Answer;
 

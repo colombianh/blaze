@@ -28,7 +28,8 @@ use crate::code::{
 /// `asm_ops`) are new.
 /// 5: the statement tag 52 (`CANCELLED`) is new.
 /// 6: `OFFSET_OF` (15), `FORMAT_ARGS` (16), `DEFER` (26), `DO` (53), and `ConstKind::CStr` (8) are new.
-pub const VERSION: u32 = 6;
+/// 7: `format_args!` template tables (`fmt_templates`, `fmt_data`) are carried by the body record.
+pub const VERSION: u32 = 7;
 
 blaze_format_core::record! {
     /// A body record's root: the version, the overlay's bases, then one slice per table of
@@ -61,6 +62,8 @@ blaze_format_core::record! {
         pub asms: Slice<AsmWords>,
         pub asm_pieces: Slice<AsmPieceWords>,
         pub asm_ops: Slice<AsmOpWords>,
+        pub fmt_templates: Slice<crate::body::FmtTemplateRow>,
+        pub fmt_data: Slice<u8>,
     }
 }
 
@@ -138,6 +141,8 @@ pub(crate) fn write_root<A: Allocator>(out: &mut Writer<Own<A>>, body: &BodyRef<
     let asms = Placed::push(out,body.asms);
     let asm_pieces = Placed::push(out,body.asm_pieces);
     let asm_ops = Placed::push(out,body.asm_ops);
+    let fmt_templates = Placed::push(out,body.fmt_templates);
+    let fmt_data = Placed::push(out,body.fmt_data);
     let at = out.next::<BodyRoot>();
     let root = BodyRoot {
         version: VERSION,
@@ -166,6 +171,8 @@ pub(crate) fn write_root<A: Allocator>(out: &mut Writer<Own<A>>, body: &BodyRef<
         asms: reach(asms, at, offset_of!(BodyRoot, asms), Table::Asms)?,
         asm_pieces: reach(asm_pieces, at, offset_of!(BodyRoot, asm_pieces), Table::AsmPieces)?,
         asm_ops: reach(asm_ops, at, offset_of!(BodyRoot, asm_ops), Table::AsmOps)?,
+        fmt_templates: reach(fmt_templates, at, offset_of!(BodyRoot, fmt_templates), Table::FmtTemplates)?,
+        fmt_data: reach(fmt_data, at, offset_of!(BodyRoot, fmt_data), Table::FmtData)?,
     };
     let written = out.push(&root);
     debug_assert_eq!(written, at);
@@ -216,6 +223,8 @@ pub(crate) fn body_of<'b>(root: &'b BodyRoot, buffer: &'b [u8]) -> Result<BodyRe
         asms: root.asms.follow(buffer)?,
         asm_pieces: root.asm_pieces.follow(buffer)?,
         asm_ops: root.asm_ops.follow(buffer)?,
+        fmt_templates: root.fmt_templates.follow(buffer)?,
+        fmt_data: root.fmt_data.follow(buffer)?,
     })
 }
 
@@ -228,7 +237,7 @@ mod tests {
 
     use super::{BodyRoot, OpenError, VERSION, encode, open};
 
-    /// A body record written with the previous version (`VERSION - 1`, v5) is refused with
+    /// A body record written with the previous version (`VERSION - 1`, v6) is refused with
     /// [`OpenError::Version`] (rule persisted-state-round-trips).
     #[test]
     fn rejects_previous_version() {
@@ -240,11 +249,11 @@ mod tests {
         let header = blaze_format_core::header(&current).expect("header opens");
         let version_at = usize::try_from(header.root).expect("root offset fits usize") + offset_of!(BodyRoot, version);
         let previous = VERSION - 1;
-        assert_eq!(previous, 5);
+        assert_eq!(previous, 6);
         assert_eq!(&bytes[version_at..version_at + 4], &VERSION.to_le_bytes()[..]);
         bytes[version_at..version_at + 4].copy_from_slice(&previous.to_le_bytes());
 
         let old = AlignedIn::copy_from(&bytes, TestHeap);
-        assert_eq!(open(&old).err(), Some(OpenError::Version { found: 5, want: VERSION }));
+        assert_eq!(open(&old).err(), Some(OpenError::Version { found: 6, want: VERSION }));
     }
 }

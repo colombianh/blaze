@@ -215,29 +215,7 @@ pub enum FieldLead {
     Unread,
 }
 
-/// What stands at one stretch of origin positions of a field's DECLARED type, in the order the
-/// lowering counts positions (`npos`: pre-order, a reference's own before its referent's, an
-/// ADT's lifetimes before its arguments'; one for a trait object, an opaque type or an alias),
-/// for [`Facts::field_regions`]. The field's type is its declared type at the ADT's arguments
-/// (the Reference, "Generic parameters": a generic item's fields are its declared field types
-/// with every parameter substituted), so each of its positions IS one of the value's: a
-/// field's region is no fresh region the borrow check may choose.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FieldRegion {
-    /// One position: the ADT's lifetime parameter `i`, in declared order.
-    Lifetime(u32),
-    /// One position: `'static` (written, or a trait object's default with no bound: the
-    /// Reference, "Default trait object lifetimes").
-    Static,
-    /// Every position of the ADT's type argument `i` (its index in the record's argument
-    /// list, as [`Facts::field_param`] counts it), in that argument's own order: a field
-    /// declared as the parameter `T`, or `T` standing anywhere in it.
-    Arg(u32),
-    /// One position: a lifetime bound by a fn-pointer type of the field's written type
-    /// (`f: fn(&u8)`, sig.rs `Region::Bound`, numbered within the field), no region of the
-    /// value's: an existential origin of the field's place, one per number (lane B15).
-    Bound(u32),
-}
+pub use blaze_borrow::FieldRegion;
 
 pub use blaze_borrow::SelfShape;
 
@@ -743,13 +721,7 @@ impl From<blaze_query::Needed<blaze_borrow::HeadNeed>> for Form {
 
 /// A fact read on a bool/`Option` path that holds no gate proof (D225): a need reads as
 /// absent (not proven, stricter, never looser); today's `Facts` answers never need.
-pub fn fact_or_none<T>(answer: blaze_query::Answer<T, blaze_borrow::HeadNeed>) -> Option<T> {
-    struct NoProof;
-    impl blaze_query::Covers<blaze_borrow::HeadNeed> for NoProof {
-        fn covers(&self, _need: &blaze_borrow::HeadNeed) -> bool { false }
-    }
-    answer.have_or_absent(&NoProof).ok().flatten()
-}
+pub use blaze_query::fact_or_none;
 
 impl From<blaze_query::Needed<blaze_borrow::HeadNeed>> for Refusal {
     fn from(need: blaze_query::Needed<blaze_borrow::HeadNeed>) -> Refusal {

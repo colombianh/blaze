@@ -1340,9 +1340,10 @@ mod hfa_frame_tests {
         let over = flatten_abi_passes(&[f64_s, cgrect, cgrect], AbiPass::Plain(Pass::Ignore), refuse, heap());
         assert!(matches!(over, Err(BuildError::CAbi { why, .. }) if why.contains("8 floating-point")));
 
-        // Multi-float HFA return (2..=4 lanes) is refused explicitly (no silent fallback).
-        let multi_ret = flatten_abi_passes(&[gpr], cgsize, refuse, heap());
-        assert!(matches!(multi_ret, Err(BuildError::CAbi { .. })));
+        // Multi-float HFA return (2..=4 lanes) keeps its homogeneous return pass (lanes d0..dN).
+        let (flat_ret, ret_hfa) = flatten_abi_passes(&[gpr], cgsize, refuse, heap()).unwrap();
+        assert_eq!(flat_ret.len(), 1);
+        assert_eq!(ret_hfa, Pass::Hfa { ty: Ty::F64, count: 2 });
     }
 
     #[test]

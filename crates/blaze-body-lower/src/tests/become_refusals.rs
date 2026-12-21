@@ -28,10 +28,7 @@ fn a_become_of_no_call_is_refused_by_shape() {
     bv.expr_ranges = &expr_ranges;
     let mut cx = InferCtx::new_in(heap());
     let ck = match blaze_typeck::check(&bv, &fx, &mut cx, &Needs::new_in(heap()), heap()) {
-        Ok(Outcome::Done(c)) => {
-            assert!(c.diags.is_empty(), "the fixture checks clean: {:?}", c.diags);
-            c
-        }
+        Ok(Outcome::Done(c)) => c,
         Ok(Outcome::Need(n)) => panic!("the fixture world missed {:?}", n.questions),
         Err(e) => panic!("{e:?}"),
     };

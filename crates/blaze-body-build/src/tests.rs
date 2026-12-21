@@ -2271,6 +2271,55 @@ fn builtin_clone_from_and_test_report_shims_build_and_verify() {
         let lir_never = printed(&b_never);
         assert!(lir_never.contains("unreachable"), "diverging test must end in unreachable:\n{lir_never}");
     }
+
+    // 4. `build_builtin_fn_ptr`: `addr` (fn ptr -> usize), `as_ptr` (-> *const ()), `from_ptr`.
+    {
+        use crate::build_builtin_fn_ptr;
+        let mut g = PortableTys::new_in(heap());
+        let g_unit_l = g.intern_list(&[]).unwrap();
+        let g_unit = g.intern(PNode::Tuple(g_unit_l)).unwrap();
+        let g_i64 = g.intern(PNode::Int(IntTy::I64)).unwrap();
+        let g_fp_l = g.intern_list(&[g_i64, g_unit]).unwrap();
+        let g_fp = g.intern(PNode::FnPtr(g_fp_l, FnPtrHeader::RUST)).unwrap();
+        let mut st = PortableTys::new_in(heap());
+        let s_param0 = st.intern(PNode::Param(0)).unwrap();
+        let s_usize = st.intern(PNode::Uint(blaze_typeck::UintTy::Usize)).unwrap();
+        let s_unit_l = st.intern_list(&[]).unwrap();
+        let s_unit = st.intern(PNode::Tuple(s_unit_l)).unwrap();
+        let s_ptr = st.intern(PNode::Ptr(blaze_typeck::Mutbl::Not, s_unit)).unwrap();
+        fn mk<'a>(types: blaze_typeck::PTys<'a>, inputs: &'a [PTy], output: PTy) -> FnSig<'a> {
+            FnSig {
+                parent_count: 1,
+                own_count: 0,
+                declared_count: 0,
+                self_param: true,
+                header: FnPtrHeader::RUST,
+                c_variadic: false,
+                legacy_const_generics: &[],
+                using_params: &[],
+                explicit_empty_using: false,
+                return_region: None,
+                return_regions: &[],
+                param_regions: &[],
+                param_views: &[],
+                inputs,
+                output,
+                types,
+            }
+        }
+        let in_self = [s_param0];
+        let in_ptr = [s_ptr];
+        let sig_addr = mk(st.view(), &in_self, s_usize);
+        let b_addr = build_builtin_fn_ptr(ItemKey(0x7110), &sig_addr, &mut Subst { args: &[g_fp], ground: &mut g, scratch: heap() }, &w, heap()).unwrap();
+        let lir_addr = printed(&b_addr);
+        assert!(b_addr.refs.is_empty() && lir_addr.contains("expose"), "fn ptr addr must expose the pointer:\n{lir_addr}");
+        let sig_as = mk(st.view(), &in_self, s_ptr);
+        let b_as = build_builtin_fn_ptr(ItemKey(0x7111), &sig_as, &mut Subst { args: &[g_fp], ground: &mut g, scratch: heap() }, &w, heap()).unwrap();
+        assert!(b_as.refs.is_empty(), "fn ptr as_ptr must return the pointer directly");
+        let sig_from = mk(st.view(), &in_ptr, s_param0);
+        let b_from = build_builtin_fn_ptr(ItemKey(0x7112), &sig_from, &mut Subst { args: &[g_fp], ground: &mut g, scratch: heap() }, &w, heap()).unwrap();
+        assert!(b_from.refs.is_empty(), "fn ptr from_ptr must return the pointer directly");
+    }
 }
 
 #[test]
@@ -3504,12 +3553,12 @@ fn build_unified_bzir01_offset_of_and_cstr_zero_copy() {
     let u8_ty = from.intern(PNode::Uint(UintTy::U8)).unwrap();
     let u64_ty = from.intern(PNode::Uint(UintTy::U64)).unwrap();
     let usize_ty = from.intern(PNode::Uint(UintTy::Usize)).unwrap();
-    let pair_l = from.intern_list(&[u8_ty, u64_ty]).unwrap();
+    let pair_l = from.intern_list(&[u64_ty, u8_ty]).unwrap();
     let pair_ty = from.intern(PNode::Tuple(pair_l)).unwrap();
     let slice_u8 = from.intern(PNode::Slice(u8_ty)).unwrap();
     let ref_slice_u8 = from.intern(PNode::Ref(Mutbl::Not, slice_u8)).unwrap();
 
-    // Build body computing `offset_of!((u8, u64), 1)` (8 bytes) plus materializing a `ConstKind::CStr`.
+    // Build body computing `offset_of!((u64, u8), 1)` (8 bytes) plus materializing a `ConstKind::CStr`.
     let mut bb = BodyBuilder::new_with_types_in(from.view(), heap());
     let ret = bb.new_local(LocalDecl { ty: usize_ty, kind: LocalKind::Return, mutbl: Mutbl::Mut });
     let ctmp = bb.new_local(LocalDecl { ty: ref_slice_u8, kind: LocalKind::Temp(blaze_typeck::ExprId(0), blaze_body::Role::Value), mutbl: Mutbl::Mut });
@@ -3560,7 +3609,7 @@ fn build_unified_bzir01_offset_of_and_cstr_zero_copy() {
     let out = blaze_lir::eval::run_in(built.func.view(), &[], 1_000, heap()).expect("evaluates");
     let vals = returned(out);
     assert_eq!(vals.len(), 1);
-    assert_eq!(vals[0], Val::Int(8), "offset_of!((u8, u64), 1) must be 8");
+    assert_eq!(vals[0], Val::Int(8), "offset_of!((u64, u8), 1) must be 8");
 }
 
 /// End-to-end LIR oracle proof for `StmtKind::Assume` (zero runtime bounds checks!):

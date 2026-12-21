@@ -43,6 +43,7 @@ use alloc::vec::Vec as AllocVec;
 use blaze_own::Vec;
 mod asm;
 mod coroutine;
+mod fmt_args;
 mod frame;
 mod shims;
 mod term;
@@ -50,8 +51,8 @@ mod value;
 
 pub use coroutine::{CoroutinePlan, build_coroutine};
 pub use shims::{
-    build_builtin_clone, build_builtin_from, build_closure_shim, build_ctor_fn, build_drop_glue, build_fn_shim,
-    build_reify_shim, build_test_report_shim, build_vtable_shim,
+    build_builtin_clone, build_builtin_fn_ptr, build_builtin_from, build_closure_shim, build_ctor_fn, build_drop_glue,
+    build_fn_shim, build_reify_shim, build_test_report_shim, build_vtable_shim,
 };
 
 #[cfg(test)]

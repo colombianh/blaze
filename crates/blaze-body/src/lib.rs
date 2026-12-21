@@ -34,16 +34,16 @@ mod tests;
 pub use body::{
     AggregateKind, AsmArch, AsmOpKind, AsmOpRow, AsmPiece, AsmRegKind, AsmRow, AssertKind, BadRow,
     BinOp, Block, BlockKind, BlockRow, Body, BodyRef, BorrowKind, Callee, CalleeId, CastKind,
-    Const, ConstDecl, ConstKind, Edge, Loan, LoanRow, Local, LocalDecl, LocalKind, NONE, Operand,
-    Ops, Origin, Place, PlaceRow, Point, Proj, Role, Span, Stmt, StmtKind, StmtRow, Subset, Table,
-    TyError, TyListRef, UnOp, Unwind, Value,
+    Const, ConstDecl, ConstKind, Edge, FmtTemplateRow, Loan, LoanRow, Local, LocalDecl, LocalKind,
+    NONE, Operand, Ops, Origin, Place, PlaceRow, Point, Proj, Role, Span, Stmt, StmtKind, StmtRow,
+    Subset, Table, TyError, TyListRef, UnOp, Unwind, Value,
 };
 pub use build::{AsmOpInput, AsmPieceInput, BodyBuilder, BuildError};
 pub use kept::{KEPT_VERSION, Kept, KeptColumn, KeptError, KeptRoot, TableId};
 pub use record::{EncodeError, OpenError, VERSION, encode, open, try_encode};
 pub use text::{ParseError, ParseWhat, PrintError, parse, print};
 pub use unified::{
-    ClosureEntry, CoroutineEntry, FmtTemplateRow, ItemSiteRow, LocalItemEntry, OpaqueEntry,
+    ClosureEntry, CoroutineEntry, ItemSiteRow, LocalItemEntry, OpaqueEntry,
     PTysView, ParamUseRow, RecordSchemaWords, RefEntry, SubConstEntry, UNIFIED_MAGIC,
     UNIFIED_VERSION, UnifiedBodyRoot, UnifiedColumn, UnifiedError, UnifiedInput, VerifiedSegment,
     VerifiedUnified, ref_flags, ref_kind, sub_const_flags, unified_flags,

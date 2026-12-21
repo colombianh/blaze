@@ -29,9 +29,9 @@ use blaze_typeck::{PNode, PTys};
 
 use crate::body::{
     AsmOpRow, AsmPiece, AsmRow, BadRow, Block, BlockKind, BlockRow, Body, BodyRef, Callee,
-    CalleeId, Const, ConstDecl, ConstKind, Edge, List, Local, LocalDecl, LocalKind, Loan, LoanRow,
-    NONE, Operand, Ops, Origin, PTy, Place, PlaceRow, Proj, Stmt, StmtKind, StmtRow, Subset,
-    Table, TyError, TyListRef, Unwind, Value,
+    CalleeId, Const, ConstDecl, ConstKind, Edge, FmtTemplateRow, List, Local, LocalDecl, LocalKind,
+    Loan, LoanRow, NONE, Operand, Ops, Origin, PTy, Place, PlaceRow, Proj, Stmt, StmtKind, StmtRow,
+    Subset, Table, TyError, TyListRef, Unwind, Value,
 };
 use crate::code::ty_children;
 
@@ -186,6 +186,22 @@ impl<'b> Verified<'b> {
             ConstKind::Bytes { .. } | ConstKind::CStr { .. } => Some(held(self.body.bytes(c))),
             _ => None,
         }
+    }
+
+    /// The body's `format_args!` template rows.
+    pub fn fmt_templates(&self) -> &'b [FmtTemplateRow] {
+        self.body.fmt_templates()
+    }
+
+    /// The body's `format_args!` template data bytes.
+    pub fn fmt_data(&self) -> &'b [u8] {
+        self.body.fmt_data()
+    }
+
+    /// Template `ordinal`'s row.
+    #[track_caller]
+    pub fn fmt_template(&self, ordinal: u32) -> FmtTemplateRow {
+        held(self.body.fmt_template(ordinal))
     }
 
     /// Step `step` of a [`Value::OffsetOf`] field-name path.
@@ -414,8 +430,18 @@ pub fn verify<A: Allocator>(body: &Body<A>) -> Result<Verified<'_>, VerifyError>
 pub fn verify_ref(body: BodyRef<'_>) -> Result<Verified<'_>, VerifyError> {
     lengths(&body)?;
     tables(&body)?;
+    let n_templates = len(body.fmt_templates.len());
     for s in 0..body.stmts() {
         let row = body.stmt(Stmt(s))?;
+        if let StmtKind::Assign { value: Value::FormatArgs { template, .. }, .. } = row.kind
+            && template >= n_templates
+        {
+            return Err(VerifyError::OutOfRange {
+                at: Site { table: Table::Stmts, row: s },
+                table: Table::FmtTemplates,
+                id: template,
+            });
+        }
         check_refs(&body, Stmt(s), &row.kind)?;
     }
     blocks(&body)?;
@@ -436,6 +462,20 @@ fn len(n: usize) -> u32 {
 }
 
 fn lengths(b: &BodyRef<'_>) -> Result<(), VerifyError> {
+    let n_fmt_data = u64::try_from(b.fmt_data.len()).unwrap_or(u64::MAX);
+    for (row, t) in b.fmt_templates.iter().enumerate() {
+        let row_u32 = u32::try_from(row).unwrap_or(u32::MAX);
+        for (start, len) in [(t.literals_start, t.literals_len), (t.pieces_start, t.pieces_len)] {
+            let end = u64::from(start).saturating_add(u64::from(len));
+            if end > n_fmt_data {
+                return Err(VerifyError::OutOfRange {
+                    at: Site { table: Table::FmtTemplates, row: row_u32 },
+                    table: Table::FmtData,
+                    id: start,
+                });
+            }
+        }
+    }
     let want = len(b.stmts.len());
     for (table, n) in [(Table::Spans, b.spans.len()), (Table::StmtBlocks, b.stmt_block.len())] {
         if len(n) != want {

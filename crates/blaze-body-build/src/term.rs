@@ -1403,6 +1403,92 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
         }
     }
 
+    /// Calls Rust-ABI `instance` with `args` and returns its result as a builder value. Used by
+    /// body constructs that expand to library calls not written as body rows (`format_args!`'s
+    /// `rt::Argument` constructors). The call is plain: those constructors cannot unwind.
+    pub(crate) fn synth_call(
+        &mut self,
+        instance: Instance,
+        args: &[(V, PTy)],
+        ret_ty: PTy,
+    ) -> Result<V, BuildError> {
+        let call_abi = (match crate::fact_or_error(self.adts.abi(instance.item)) { Ok(o) => o, Err(e) => return Err(e) }).ok_or(BuildError::NoAbi { item: instance.item })?;
+        if call_abi != Abi::Rust {
+            return Err(self.unsupported("a synthetic call not of the Rust ABI"));
+        }
+        let tracked = self.caller_arg(instance, "the callee")?;
+        let r_lay = self.layout(ret_ty)?;
+        let rpass = self.pass_of_abi(ret_ty, call_abi)?;
+        let mut values: Vec<Value, A> = Vec::with_capacity_in(args.len() + 1 + usize::from(tracked.is_some()), self.alloc);
+        let mut passes: Vec<Pass, A> = Vec::with_capacity_in(args.len() + usize::from(tracked.is_some()), self.alloc);
+        let sret = match rpass {
+            Pass::Ref | Pass::Memory { .. } => {
+                let slot = self.new_slot(r_lay, SlotKind::Temp)?;
+                let ptr = self.b.slot_addr(slot);
+                values.push(ptr);
+                Some(ptr)
+            }
+            _ => None,
+        };
+        for &(x, g) in args {
+            let lay = self.layout(g)?;
+            let pass = self.pass_of_abi(g, call_abi)?;
+            self.pass_arg(x, lay, pass, false, &mut values)?;
+            passes.push(pass);
+        }
+        if let Some(loc) = tracked {
+            values.push(loc);
+            passes.push(Pass::Scalar { ty: Ty::PTR, ext: Ext::None, agg: false });
+        }
+        let (params, rets) = abi::sig_of_in(&passes, rpass, self.alloc);
+        let sig = self.b.sig(Conv::C, Variadic::No, &params, &rets);
+        let rf = self.func_ref(instance);
+        let r = self.b.call(Flags::NONE, rf, sig, &values);
+        match rpass {
+            Pass::Ignore => Ok(V::None),
+            Pass::Scalar { .. } => Ok(V::One(r)),
+            Pass::Wide { .. } => {
+                let a = self.b.project(r, 0);
+                let b = self.b.project(r, 1);
+                Ok(V::Two(a, b))
+            }
+            Pass::Ref | Pass::Memory { .. } => {
+                let ptr = sret.ok_or_else(|| self.malformed("a synthetic call without its sret pointer"))?;
+                Ok(V::Mem { ptr, off: 0, lay: r_lay })
+            }
+            Pass::Words { size } => {
+                let slot = self.new_slot(r_lay, SlotKind::Temp)?;
+                let ptr = self.b.slot_addr(slot);
+                let align = self.layouts.get(r_lay).align;
+                if size > 8 {
+                    let w0 = self.b.project(r, 0);
+                    let w1 = self.b.project(r, 1);
+                    self.write_word(w0, ptr, 0, 0, 8, align);
+                    self.write_word(w1, ptr, 0, 8, size - 8, align);
+                } else {
+                    self.write_word(r, ptr, 0, 0, size, align);
+                }
+                self.load_at(ptr, 0, r_lay)
+            }
+            Pass::Hfa { ty, count } => {
+                let slot = self.new_slot(r_lay, SlotKind::Temp)?;
+                let ptr = self.b.slot_addr(slot);
+                let elem_bytes = i32::try_from(Pass::hfa_elem_bytes(ty)).unwrap_or(8);
+                let elem_align = Pass::hfa_elem_align(ty);
+                if count == 1 {
+                    self.b.store(Flags::NONE, r, ptr, 0, MemAttrs::aligned(elem_align));
+                } else {
+                    for k in 0..u32::from(count) {
+                        let lane = self.b.project(r, k);
+                        let off = i32::try_from(k).unwrap_or(0) * elem_bytes;
+                        self.b.store(Flags::NONE, lane, ptr, off, MemAttrs::aligned(elem_align));
+                    }
+                }
+                self.load_at(ptr, 0, r_lay)
+            }
+        }
+    }
+
     /// A call of `panic_cannot_unwind`, which does not return: a `Terminate` row or landing.
     fn cannot_unwind(&mut self) -> Result<(), BuildError> {
         let (instance, _) = self.lang_instance("panic_cannot_unwind", &[])?;

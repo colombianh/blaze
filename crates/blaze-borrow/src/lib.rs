@@ -53,6 +53,27 @@ pub use relate::{ClosureSig, Constraints, Cx, Kind, Owner, clauses, head_eq, rel
 pub use sink::FlowConstraints;
 pub use types::{Columns, Kids, Pos, RegionTypes, Slot, SlotCount, SlotRange, Unknown, Variances, Why};
 
+/// What stands at one stretch of origin positions of a field's declared type (D119/D148 shared
+/// fact, rehomed from blaze-flow-lower): the lowering counts positions pre-order — a
+/// reference's own before its referent's, an ADT's lifetimes before its arguments'; one for a
+/// trait object, an opaque type or an alias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FieldRegion {
+    /// One position: the ADT's lifetime parameter `i`, in declared order.
+    Lifetime(u32),
+    /// One position: `'static` (written, or a trait object's default with no bound: the
+    /// Reference, "Default trait object lifetimes").
+    Static,
+    /// Every position of the ADT's type argument `i` (its index in the record's argument
+    /// list), in that argument's own order: a field declared as the parameter `T`, or `T`
+    /// standing anywhere in it.
+    Arg(u32),
+    /// One position: a lifetime bound by a fn-pointer type of the field's written type
+    /// (`f: fn(&u8)`, `Region::Bound`, numbered within the field), no region of the value's: an
+    /// existential origin of the field's place, one per number.
+    Bound(u32),
+}
+
 use blaze_flow::Origin;
 use blaze_typeck::regions::Region;
 use blaze_typeck::{ItemKey, Name, PTy};

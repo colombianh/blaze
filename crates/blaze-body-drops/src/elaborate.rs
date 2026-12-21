@@ -433,6 +433,9 @@ impl<F: DropFacts, A: Allocator + Copy> Elab<'_, '_, F, A> {
         if self.facts.type_table().is_none() {
             self.b.copy_overlay(&v.body());
         }
+        if !v.fmt_templates().is_empty() || !v.fmt_data().is_empty() {
+            self.b.set_fmt_tables(v.fmt_templates(), v.fmt_data());
+        }
         let mut next_local = 0u32;
         for i in 0..v.places() {
             let row = v.place(Place(i));

@@ -25,6 +25,23 @@ use crate::code::{
 /// The word of an absent optional id in a row.
 pub const NONE: u32 = u32::MAX;
 
+blaze_format_core::record! {
+    /// Template metadata row for `Value::FormatArgs { template, args }`: the template ordinal
+    /// indexes the body's `fmt_templates`; `flags` carries the source `ExprId` whose template
+    /// text the world answers (`Adts::format_template`); `pieces_start`/`pieces_len` index
+    /// `fmt_data`, which holds one 8-byte use row per template use (argument index `u32` LE,
+    /// `FmtTrait` tag `u32` LE, in placeholder order: each placeholder's count uses then its
+    /// value use). `literals_start`/`literals_len` are reserved (zero).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct FmtTemplateRow: 1 {
+        pub literals_start: u32,
+        pub literals_len: u32,
+        pub pieces_start: u32,
+        pub pieces_len: u32,
+        pub flags: u32,
+    }
+}
+
 macro_rules! ids {
     ($($(#[$m:meta])* $name:ident = $tag:literal;)*) => {$(
         $(#[$m])*
@@ -356,8 +373,8 @@ pub enum Value {
     /// `offset_of!(ty, f0.f1...)`: `fields_len` little-endian `u64` field `Name` words starting
     /// at byte offset `fields_start` in the body's `data` table.
     OffsetOf { ty: PTy, fields_start: u32, fields_len: u32 },
-    /// `format_args!(..)`: template ordinal (indexing `UnifiedBodyRoot::fmt_templates` or the
-    /// body's `format_args!` list) and evaluated argument reference operands.
+    /// `format_args!(..)`: template ordinal (indexing the body's `fmt_templates`) and one
+    /// evaluated shared-reference operand per template use, in use order.
     FormatArgs { template: u32, args: Ops },
 }
 
@@ -630,6 +647,10 @@ pub enum Table {
     AsmPieces,
     /// Operand descriptors of inline assembly blocks.
     AsmOps,
+    /// `format_args!` template metadata rows.
+    FmtTemplates,
+    /// `format_args!` template data.
+    FmtData,
 }
 
 /// A row that is past its table or is no form of it: named by table, row and the code (the
@@ -682,6 +703,10 @@ pub struct Body<A: Allocator> {
     pub(crate) asm_pieces: Vec<AsmPieceWords, A>,
     /// Operand descriptors of all `asm!` blocks in the body.
     pub(crate) asm_ops: Vec<AsmOpWords, A>,
+    /// `format_args!` template metadata rows, indexed by `Value::FormatArgs::template`.
+    pub(crate) fmt_templates: Vec<FmtTemplateRow, A>,
+    /// `format_args!` template data (literals and pieces ranges of `fmt_templates`).
+    pub(crate) fmt_data: Vec<u8, A>,
     /// The record table this body's type handles index, as [`crate::kept::TableId::of`]
     /// names it: set by [`crate::BodyBuilder::new_with_types_in`], `None` for a body built
     /// or parsed without one. Not part of the body record's bytes (record.rs): the kept
@@ -723,6 +748,8 @@ impl<A: Allocator> Body<A> {
             asms: &self.asms,
             asm_pieces: &self.asm_pieces,
             asm_ops: &self.asm_ops,
+            fmt_templates: &self.fmt_templates,
+            fmt_data: &self.fmt_data,
         }
     }
 }
@@ -754,6 +781,8 @@ pub struct BodyRef<'b> {
     pub(crate) asms: &'b [AsmWords],
     pub(crate) asm_pieces: &'b [AsmPieceWords],
     pub(crate) asm_ops: &'b [AsmOpWords],
+    pub(crate) fmt_templates: &'b [FmtTemplateRow],
+    pub(crate) fmt_data: &'b [u8],
 }
 
 /// Why a type handle or list does not resolve against a record's table and the body's overlay.
@@ -824,6 +853,21 @@ fn count(n: usize) -> u32 {
 }
 
 impl<'b> BodyRef<'b> {
+    /// The `format_args!` template rows.
+    pub fn fmt_templates(&self) -> &'b [FmtTemplateRow] {
+        self.fmt_templates
+    }
+
+    /// The `format_args!` template data bytes.
+    pub fn fmt_data(&self) -> &'b [u8] {
+        self.fmt_data
+    }
+
+    /// Template `ordinal`'s row.
+    pub fn fmt_template(&self, ordinal: u32) -> Result<FmtTemplateRow, BadRow> {
+        row(Table::FmtTemplates, self.fmt_templates, ordinal)
+    }
+
     /// How many locals.
     pub fn locals(&self) -> u32 {
         count(self.locals.len())

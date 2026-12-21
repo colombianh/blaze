@@ -1480,11 +1480,11 @@ impl<'n> Front2Program<'n> {
         }
         let (key, why) = found?;
         let shown = match self.front.keys.origin(key) {
-            Some(Origin::Member { container, name, .. }) => match blaze_flow_lower::fact_or_none::<Box<str>>(self.item_named(*container)) {
+            Some(Origin::Member { container, name, .. }) => match blaze_flow_lower::fact_or_none::<Box<str>, _>(self.item_named(*container)) {
                 Some(of) => format!("{of}::{name}").into_boxed_str(),
                 None => Box::from(&**name),
             },
-            _ => blaze_flow_lower::fact_or_none::<Box<str>>(self.item_named(key)).unwrap_or_else(|| format!("{:#x}", key.0).into_boxed_str()),
+            _ => blaze_flow_lower::fact_or_none::<Box<str>, _>(self.item_named(key)).unwrap_or_else(|| format!("{:#x}", key.0).into_boxed_str()),
         };
         Some((shown, Box::from(why)))
     }
@@ -2038,9 +2038,9 @@ pub(super) fn placed<'n, S: super::source::NamesSource<'n>>(names: S, lib: LibKe
 /// `Self`'s form (an ADT by its path, else the node's kind: `FnDef`, `Opaque`, `Coroutine`..),
 /// and the solver's whole error (at most 300 bytes), or that its step gave none.
 pub(super) fn projection_why<P: crate::seam::FrontEnd>(program: &P, trait_: ItemKey, name: tc::Name, args: &[PTy], ground: &PortableTys<'_>, out: &Result<Option<PTy>, ResolveError>) -> Box<str> {
-    let trait_shown = blaze_flow_lower::fact_or_none::<Box<str>>(program.item_named(trait_)).unwrap_or_else(|| format!("{:#x}", trait_.0).into_boxed_str());
+    let trait_shown = blaze_flow_lower::fact_or_none::<Box<str>, _>(program.item_named(trait_)).unwrap_or_else(|| format!("{:#x}", trait_.0).into_boxed_str());
     let self_shown = match args.first().map(|&a| ground.view().node(a)) {
-        Some(Ok(tc::PNode::Adt(k, _))) => blaze_flow_lower::fact_or_none::<Box<str>>(program.item_named(k)).map_or_else(|| format!("ADT {:#x}", k.0), |p| format!("`{p}`")),
+        Some(Ok(tc::PNode::Adt(k, _))) => blaze_flow_lower::fact_or_none::<Box<str>, _>(program.item_named(k)).map_or_else(|| format!("ADT {:#x}", k.0), |p| format!("`{p}`")),
         Some(Ok(n)) => {
             let d = format!("{n:?}");
             String::from(&d[..d.find(['(', ' ', '{']).unwrap_or(d.len())])

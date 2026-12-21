@@ -16,6 +16,7 @@
 //! - [`build_builtin_clone`]: language-provided `Clone::clone` for tuples, records, closures,
 //!   structs, structural unions, fn items, and fn pointers.
 //! - [`build_builtin_from`]: language-provided `From::from` for structural error unions.
+//! - [`build_builtin_fn_ptr`]: builtin `FnPtr` trait method (`addr`, `as_ptr`, `from_ptr`).
 //! - [`build_test_report_shim`]: `#[test]` `Termination::report` C `main` wrapper.
 
 use crate::AllocVec;
@@ -25,7 +26,7 @@ use core::alloc::Allocator;
 use blaze_build::cabi::{self, CAbiError, Class};
 use blaze_build::drop_facts::needs_drop;
 use blaze_build::intrinsics::{Call, IntrinsicCx, Out, Site, Which, lir, read_discriminant, resize_in};
-use blaze_build::layout::{DynChain, Fields, LayoutCx, LayoutError, LayoutId, Layouts, Tail, Variants, mask};
+use blaze_build::layout::{DynChain, Fields, LayoutCx, LayoutError, LayoutId, Layouts, Prim, Tail, Variants, mask};
 use blaze_build::vtable::VtableRef;
 use blaze_build::{Abi, Adts, Built, FnTrait, Instance, Panic, Subst, abi, ground};
 use blaze_lir::builder::{MemAttrs, Param, Variadic};
@@ -2380,6 +2381,72 @@ impl<'a, 'g, 't, A: Allocator + Copy> ShimCx<'a, 'g, 't, A> {
         Ok(())
     }
 
+    /// Builtin `FnPtr` trait method (`addr`, `as_ptr`, `from_ptr`) for a function pointer
+    /// `Self` (`self.args = [Self]`): takes a single pointer-sized operand (the fn pointer
+    /// itself or `NonNull<Code>`) and returns it as a pointer, `usize` (`Op::Expose`), or a
+    /// single-pointer wrapper.
+    fn run_builtin_fn_ptr(&mut self, sig: &FnSig<'_>) -> Result<(), BuildError> {
+        let &[me] = self.subst.args else {
+            return Err(self.malformed("a builtin `FnPtr` method whose instance is not `[Self]`"));
+        };
+        if !matches!(self.node(me)?, PNode::FnPtr(..)) {
+            return Err(self.malformed("a builtin `FnPtr` method whose `Self` is not a fn pointer"));
+        }
+        let &[in_ty] = sig.inputs else {
+            return Err(self.malformed("a builtin `FnPtr` method without exactly one parameter"));
+        };
+        let in_g = ground(sig.types, in_ty, self.subst.args, self.subst.ground, self.subst.scratch, self.adts.facts())
+            .map_err(|e| BuildError::Facts { stmt: None, error: e })?;
+        let out_g = ground(sig.types, sig.output, self.subst.args, self.subst.ground, self.subst.scratch, self.adts.facts())
+            .map_err(|e| BuildError::Facts { stmt: None, error: e })?;
+        let in_lay = self.layout(in_g)?;
+        let out_lay = self.layout(out_g)?;
+        let in_pass = self.pass_of(in_g)?;
+        let out_pass = self.pass_of(out_g)?;
+        let (params, rets) = abi::sig_of_in(&[in_pass], out_pass, self.alloc);
+        let own = self.b.sig(Conv::C, Variadic::No, &params, &rets);
+        self.b.set_signature(own);
+        let entry = self.b.create_block(BlockKind::Normal);
+        self.b.begin(entry);
+        let mut values: Vec<Value, A> = Vec::with_capacity_in(params.len(), self.alloc);
+        for p in params.iter() {
+            values.push(self.b.param(p.ty));
+        }
+        let mut next = values.iter().copied();
+        let sret = if matches!(out_pass, Pass::Ref | Pass::Memory { .. }) {
+            Some(next.next().ok_or(self.malformed("a builtin `FnPtr` method missing its result pointer"))?)
+        } else {
+            None
+        };
+        let v = self.take_param(in_lay, in_pass, &mut next)?;
+        let il = *self.layouts.get(in_lay);
+        let ptr = if matches!(il.scalar.map(|s| s.prim), Some(Prim::Ptr)) {
+            self.scalar(v)?
+        } else if il.size == 8 {
+            let (p, off) = self.in_memory(v, in_lay)?;
+            self.b.load(Ty::PTR, Flags::NONE, p, off, MemAttrs::aligned(il.align))
+        } else {
+            return Err(self.malformed("a builtin `FnPtr` input that is not pointer-sized"));
+        };
+        let ol = *self.layouts.get(out_lay);
+        let out = match ol.scalar {
+            Some(s) if matches!(s.prim, Prim::Ptr) => V::One(ptr),
+            Some(s) if matches!(s.prim, Prim::Int { .. }) => {
+                let addr = self.b.convert(Op::Expose, Flags::NONE, Ty::I64, ptr);
+                let ty = lir(s.prim).0;
+                V::One(resize_in(&mut self.b, addr, ty, false))
+            }
+            _ if ol.size == 8 => {
+                let slot = self.new_slot(out_lay, SlotKind::Temp)?;
+                let dst = self.b.slot_addr(slot);
+                self.store_v(dst, 0, out_lay, V::One(ptr))?;
+                V::Mem { ptr: dst, off: 0, lay: out_lay }
+            }
+            _ => return Err(self.malformed("a builtin `FnPtr` output that is not a pointer or integer")),
+        };
+        self.ret_value(out, out_lay, out_pass, sret)
+    }
+
     /// `#[test]` `Termination::report` C `main` wrapper (`extern "C" fn(i32, *const *const c_char) -> i32`):
     /// ignores `argc`/`argv`, calls `test()`, passes its result to `<R as Termination>::report`,
     /// and returns the resulting `ExitCode` byte zero-extended to `i32`.
@@ -2573,6 +2640,19 @@ pub fn build_builtin_from<A: Allocator + Copy>(
 ) -> Result<Built<A>, BuildError> {
     let mut cx = ShimCx::new(subst, adts, alloc);
     cx.run_builtin_from()?;
+    cx.finish()
+}
+
+/// Builds a builtin `FnPtr` trait method shim (`addr`, `as_ptr`, `from_ptr`) for a fn pointer `Self`.
+pub fn build_builtin_fn_ptr<A: Allocator + Copy>(
+    _method: ItemKey,
+    sig: &FnSig<'_>,
+    subst: &mut Subst<'_, '_>,
+    adts: &dyn Adts,
+    alloc: A,
+) -> Result<Built<A>, BuildError> {
+    let mut cx = ShimCx::new(subst, adts, alloc);
+    cx.run_builtin_fn_ptr(sig)?;
     cx.finish()
 }
 
@@ -2878,8 +2958,10 @@ mod hfa_shim_tests {
         let err_over = build_ptr_shim(&w, &mut g, &[f64_t, rect_t, rect_t], unit_t);
         assert!(matches!(err_over, Err(BuildError::CAbi { why, .. }) if why.contains("8 floating-point")));
 
-        // 7. Multi-float HFA return (`extern "C" fn() -> CGSize`) returns explicit typed CAbi refusal.
-        let err_ret = build_ptr_shim(&w, &mut g, &[], size_t);
-        assert!(matches!(err_ret, Err(BuildError::CAbi { .. })));
+        // 7. Multi-float HFA return (`extern "C" fn() -> CGSize`) returns in two `f64` lanes.
+        let b_ret = build_ptr_shim(&w, &mut g, &[], size_t).expect("multi-float HFA return builds");
+        let (params, rets) = call_indirect_sig(&b_ret);
+        assert!(params.is_empty());
+        assert_eq!(rets.as_slice(), &[Ty::F64, Ty::F64]);
     }
 }

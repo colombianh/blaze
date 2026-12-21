@@ -143,6 +143,7 @@ pub fn lower_bundle<A: Allocator + Copy, F: BodyFacts, K: BundleKeys>(
     l.fill_cleanups(span);
     let fmt_templates = core::mem::replace(&mut l.fmt_templates, Vec::new_in(alloc));
     let fmt_data = core::mem::replace(&mut l.fmt_data, Vec::new_in(alloc));
+    l.b.set_fmt_tables(&fmt_templates, &fmt_data);
     let range = crate::range_of(body, root_expr);
     let root = l.b.finish().map_err(|e| LowerError { construct: Construct::Build(e), at: At::Body, range })?;
 
