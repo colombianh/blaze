@@ -38,6 +38,7 @@ pub mod layout;
 mod lit;
 mod machine;
 pub mod mem;
+mod need;
 mod record;
 mod soft;
 
@@ -57,8 +58,8 @@ pub use error::{At, ConstError, Op, PanicPart, Refusal};
 pub use layout::{IntRepr, Layout, LayoutCx, LayoutFacts, Layouts, Missing, ReprAttrs, TagWrite, ValidRange};
 pub use lit::LitError;
 pub use blaze_query::Answer;
-pub use machine::{fact_or_need, fact_or_none};
-pub use machine::{Codes, Need, NeedKind, Outcome, Settle, eval_discriminant, eval_len, value_of};
+pub use machine::{Codes, eval_discriminant, eval_len, value_of};
+pub use need::{Need, NeedKind, Outcome, Settle, fact_or_none, fact_or_need};
 pub use record::{ConstFn, ConstRecord, ConstTypeId, ConstVtable, DataAlloc, DataRecord, DataReloc, DataTarget, RecordKey, TypeIdTarget, frt_hash};
 
 /// The written text of every literal of a body, read where the literal was written: the item's
