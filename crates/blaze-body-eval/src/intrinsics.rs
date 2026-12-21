@@ -723,6 +723,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                         let (resolved_item, resolved_args) = crate::eval::eval_fact(self.world.resolve(item, args, &mut *self.ground, self.alloc))?
                             .ok_or(Stop::from(Refusal::Missing { what: "impl for an associated item", item }))?;
                         let code_id = self.world.code_id(resolved_item);
+                        self.read_add(code_id);
                         blaze_build::intrinsics::fn_code_id(
                             code_id,
                             None,
@@ -734,6 +735,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                     }
                     PNode::Closure { owner, ordinal, args } => {
                         let code_id = self.world.code_id(owner);
+                        self.read_add(code_id);
                         blaze_build::intrinsics::fn_code_id(
                             code_id,
                             Some(ordinal),
@@ -1125,6 +1127,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         if let (Ok(v_idx), Ok(f_idx)) = (u32::try_from(raw_variant), u32::try_from(raw_field)) {
             match self.node(t)? {
                 PNode::Adt(adt_key, _) => {
+                    self.read_add(self.world.code_id(adt_key));
                     let adt = self
                         .world
                         .adt(adt_key)
@@ -1218,6 +1221,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                         continue;
                     }
                     seen_adts.push(ty);
+                    self.read_add(self.world.code_id(adt_key));
                     if let Ok(slice) = self.ground.view().list(args_list) {
                         for &arg in slice {
                             work.push(arg);

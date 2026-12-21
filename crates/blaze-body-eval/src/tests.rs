@@ -24,7 +24,7 @@ use blaze_typeck::{
     PortableTys, Variant,
 };
 
-use crate::{Bodied, BodyWorld, DropGlue, EvalError, Fault, eval_body};
+use crate::{Bodied, BodyWorld, DropGlue, EvalError, Fault, eval_body, eval_body_record};
 
 const ROOT: ItemKey = ItemKey(0xb0d1);
 const CALLEE: ItemKey = ItemKey(0xb0d2);
@@ -468,6 +468,23 @@ fn checked_add_passes() {
     let (tw, t) = world();
     let tw = tw.with(ROOT, &checked_add(&t, "0x2", "0x3"));
     assert_eq!(u32_value(&tw), 5);
+
+    // The full ConstRecord carries the same value, a content key over the root's code id,
+    // and the root body's code id as a read.
+    let alloc = heap().alloc();
+    let mut layouts = Layouts::new_in(alloc);
+    let mut ground = PortableTys::new_in(alloc);
+    let rec = blaze_consteval::fact_or_need(
+        eval_body_record(&tw, &mut layouts, &mut ground, ROOT, List::EMPTY, Limits::DEFAULT, alloc).expect("eval record"),
+    )
+    .expect("the table world supplies the record");
+    let b = &rec.data.allocs[0].bytes;
+    assert_eq!(u32::from_le_bytes([b[0], b[1], b[2], b[3]]), 5);
+    let root_code = blaze_consteval::ConstWorld::code_id(&tw, ROOT);
+    assert!(rec.reads.iter().any(|&id| id == root_code), "reads {:?} lack root code {root_code:?}", rec.reads);
+    let key = RecordKey::of(instance_key(root_code, List::EMPTY, ground.view(), alloc).expect("root instance key"));
+    assert_eq!(rec.key.0, key.0);
+    assert!(rec.fns.is_empty() && rec.vtables.is_empty() && rec.type_ids.is_empty());
 }
 
 /// `u32::MAX + 1`: the assert fails with the overflow refusal at its row. Should print:

@@ -41,5 +41,5 @@ pub use bzcv::{
     BZCV_MAGIC, BZCV_VERSION, BzcvAllocInput, BzcvError, BzcvReloc, BzcvSymbol, VerifiedBzcv,
 };
 pub use error::{EvalError, Fault, Row};
-pub use eval::{eval_body, eval_unified};
+pub use eval::{eval_body, eval_body_record, eval_unified, eval_unified_record};
 pub use world::{Bodied, BodyWorld, DropGlue};

@@ -24,32 +24,25 @@ use blaze_consteval::arith::{self, Plant};
 use blaze_consteval::layout::{Stop as LayoutStop, Tag};
 use blaze_consteval::mem::{AllocId, Memory, Origin, PTR, Pointer, Scalar};
 use blaze_consteval::{
-    Answer, ConstFn, ConstRecord, ConstVtable, DataAlloc, DataRecord, DataReloc, DataTarget, FnKind,
+    Answer, ConstFn, ConstRecord, ConstTypeId, ConstVtable, DataAlloc, DataRecord, DataReloc, DataTarget, FnKind,
     FnTraitMethod, Intrinsic, Layout, LayoutCx, LayoutFacts, Limits, Need, NeedKind, Op, RecordKey, Refusal,
     eval_discriminant,
 };
+use blaze_ids::ContentId;
 use blaze_own::{Alloc, Vec};
 use blaze_typeck::{AdtKind, ExprId, FloatTy, ItemKey, List, Mutbl, PNode, PTy, PTys, PortableTys};
 
 use crate::error::{EvalError, Fault, Row};
 use crate::world::{Bodied, BodyWorld, DropGlue};
 
-/// Evaluates the body of `item` at `args` (a list of `ground`; empty for a constant with no
-/// generics) to its value, interned in blaze-build's data form: allocation 0 is the value,
-/// the rest what it points to. A pending answer names the body or the constant's record the
-/// world lacks; the caller supplies it and runs again (records make the rerun cheap).
-///
-/// The body must take no arguments: it is a constant's, a static's or a promoted's.
-pub fn eval_body<'w, 'a, W: BodyWorld, L: Layout>(
+fn new_machine<'w, 'g, 't, 'a, W: BodyWorld, L: Layout>(
     world: &'w W,
-    layout: &mut L,
-    ground: &mut PortableTys<'_>,
-    item: ItemKey,
-    args: List,
+    layout: &'g mut L,
+    ground: &'g mut PortableTys<'t>,
     limits: Limits,
     alloc: Alloc<'a>,
-) -> Result<Answer<DataRecord<Alloc<'a>>, Need>, EvalError<'a>> {
-    let mut m = Machine {
+) -> Machine<'w, 'g, 't, 'a, W, L> {
+    Machine {
         world,
         layout,
         ground,
@@ -70,11 +63,30 @@ pub fn eval_body<'w, 'a, W: BodyWorld, L: Layout>(
         inst_tys: Vec::new_in(alloc),
         cached_tys: Vec::new_in(alloc),
         min_align: Vec::new_in(alloc),
+        reads: Vec::new_in(alloc),
         limits,
         steps: 0,
         alloc,
         at: None,
-    };
+    }
+}
+
+/// Evaluates the body of `item` at `args` (a list of `ground`; empty for a constant with no
+/// generics) to its value, interned in blaze-build's data form: allocation 0 is the value,
+/// the rest what it points to. A pending answer names the body or the constant's record the
+/// world lacks; the caller supplies it and runs again (records make the rerun cheap).
+///
+/// The body must take no arguments: it is a constant's, a static's or a promoted's.
+pub fn eval_body<'w, 'a, W: BodyWorld, L: Layout>(
+    world: &'w W,
+    layout: &mut L,
+    ground: &mut PortableTys<'_>,
+    item: ItemKey,
+    args: List,
+    limits: Limits,
+    alloc: Alloc<'a>,
+) -> Result<Answer<DataRecord<Alloc<'a>>, Need>, EvalError<'a>> {
+    let mut m = new_machine(world, layout, ground, limits, alloc);
     match m.run(item, args) {
         Ok(rec) => Ok(Answer::have(rec)),
         Err(Stop::Need(n)) => Ok(Answer::need(n)),
@@ -99,33 +111,56 @@ pub fn eval_unified<'w, 'a, W: BodyWorld, L: Layout>(
     alloc: Alloc<'a>,
 ) -> Result<Answer<DataRecord<Alloc<'a>>, Need>, EvalError<'a>> {
     let item = ir.owner();
-    let mut m = Machine {
-        world,
-        layout,
-        ground,
-        mem: Memory::new_in(limits.memory, alloc),
-        frames: Vec::new_in(alloc),
-        consts: Vec::new_in(alloc),
-        promoted: Vec::new_in(alloc),
-        anons: Vec::new_in(alloc),
-        statics: Vec::new_in(alloc),
-        fns: Vec::new_in(alloc),
-        vtables: Vec::new_in(alloc),
-        type_names: Vec::new_in(alloc),
-        type_ids: Vec::new_in(alloc),
-        bytes_consts: Vec::new_in(alloc),
-        proj_scratch: Vec::new_in(alloc),
-        body_live: Vec::new_in(alloc),
-        live_bits: Vec::new_in(alloc),
-        inst_tys: Vec::new_in(alloc),
-        cached_tys: Vec::new_in(alloc),
-        min_align: Vec::new_in(alloc),
-        limits,
-        steps: 0,
-        alloc,
-        at: None,
-    };
+    let mut m = new_machine(world, layout, ground, limits, alloc);
     match m.run_unified(ir, args) {
+        Ok(rec) => Ok(Answer::have(rec)),
+        Err(Stop::Need(n)) => Ok(Answer::need(n)),
+        Err(Stop::Fault(fault)) => Err(EvalError { constant: item, at: m.at, fault }),
+        Err(Stop::SubFrame) => Err(EvalError {
+            constant: item,
+            at: m.at,
+            fault: Fault::Refused(malformed("unhandled sub-body frame transition")),
+        }),
+    }
+}
+
+/// Evaluates the body of `item` at `args` to its full [`ConstRecord`]: the data record plus
+/// its key, sorted reads, named fn/vtable words, and `TypeId`s its bytes hold.
+pub fn eval_body_record<'w, 'a, W: BodyWorld, L: Layout>(
+    world: &'w W,
+    layout: &mut L,
+    ground: &mut PortableTys<'_>,
+    item: ItemKey,
+    args: List,
+    limits: Limits,
+    alloc: Alloc<'a>,
+) -> Result<Answer<ConstRecord<Alloc<'a>>, Need>, EvalError<'a>> {
+    let mut m = new_machine(world, layout, ground, limits, alloc);
+    match m.run_record(item, args) {
+        Ok(rec) => Ok(Answer::have(rec)),
+        Err(Stop::Need(n)) => Ok(Answer::need(n)),
+        Err(Stop::Fault(fault)) => Err(EvalError { constant: item, at: m.at, fault }),
+        Err(Stop::SubFrame) => Err(EvalError {
+            constant: item,
+            at: m.at,
+            fault: Fault::Refused(malformed("unhandled sub-body frame transition")),
+        }),
+    }
+}
+
+/// [`eval_unified`] to its full [`ConstRecord`].
+pub fn eval_unified_record<'w, 'a, W: BodyWorld, L: Layout>(
+    world: &'w W,
+    layout: &mut L,
+    ground: &mut PortableTys<'_>,
+    ir: VerifiedUnified<'w>,
+    args: List,
+    limits: Limits,
+    alloc: Alloc<'a>,
+) -> Result<Answer<ConstRecord<Alloc<'a>>, Need>, EvalError<'a>> {
+    let item = ir.owner();
+    let mut m = new_machine(world, layout, ground, limits, alloc);
+    match m.run_unified_record(ir, args) {
         Ok(rec) => Ok(Answer::have(rec)),
         Err(Stop::Need(n)) => Ok(Answer::need(n)),
         Err(Stop::Fault(fault)) => Err(EvalError { constant: item, at: m.at, fault }),
@@ -511,6 +546,9 @@ pub(crate) struct Machine<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> {
     pub(crate) type_names: Vec<(PTy, AllocId, u64), Alloc<'a>>,
     /// Recorded `TypeId` and `FieldRepresentingType` hashes for reflection intrinsics.
     pub(crate) type_ids: Vec<(u128, TypeIdTarget), Alloc<'a>>,
+    /// Content ids the evaluation read (body code ids, loaded constant/static record keys),
+    /// kept sorted and unique: the `reads` of the assembled `ConstRecord`.
+    pub(crate) reads: Vec<ContentId, Alloc<'a>>,
     /// Byte-string / string literal data allocations cached by `(item, const_id)` so loops
     /// never leak `Origin::Data` allocations.
     pub(crate) bytes_consts: Vec<(ItemKey, Const, AllocId), Alloc<'a>>,
@@ -533,9 +571,94 @@ pub(crate) struct Machine<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> {
 }
 
 impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
+    pub(crate) fn read_add(&mut self, id: ContentId) {
+        if let Err(at) = self.reads.binary_search(&id) {
+            self.reads.insert_shift(at, id);
+        }
+    }
+
     fn run(&mut self, item: ItemKey, args: List) -> R<'a, DataRecord<Alloc<'a>>> {
         let root = self.frame(item, args, Ret::Call { dest: None, target: None })?;
         self.run_root_frame(root)
+    }
+
+    fn run_record(&mut self, item: ItemKey, args: List) -> R<'a, ConstRecord<Alloc<'a>>> {
+        let data = self.run(item, args)?;
+        self.assemble_record(item, args, data)
+    }
+
+    fn run_unified_record(&mut self, ir: VerifiedUnified<'w>, args: List) -> R<'a, ConstRecord<Alloc<'a>>> {
+        let item = ir.owner();
+        let data = self.run_unified(ir, args)?;
+        self.assemble_record(item, args, data)
+    }
+
+    fn assemble_record(&mut self, item: ItemKey, args: List, data: DataRecord<Alloc<'a>>) -> R<'a, ConstRecord<Alloc<'a>>> {
+        let key = RecordKey::of(
+            instance_key(self.world.code_id(item), args, self.ground.view(), self.alloc).map_err(build_refusal)?,
+        );
+        let mut reads = Vec::with_capacity_in(self.reads.len(), self.alloc);
+        reads.extend_from_slice(&self.reads);
+        let fns = self.fns_named(&data)?;
+        let vtables = self.vtables_named(&data)?;
+        let type_ids = self.type_ids_named(&data);
+        Ok(ConstRecord { key, data, reads, fns, vtables, type_ids })
+    }
+
+    fn fns_named(&self, data: &DataRecord<Alloc<'a>>) -> R<'a, Vec<ConstFn, Alloc<'a>>> {
+        let mut fns: Vec<ConstFn, Alloc<'a>> = Vec::new_in(self.alloc);
+        for a in data.allocs.iter() {
+            for r in a.relocs.iter() {
+                let DataTarget::Fn(key) = r.target else { continue };
+                let Err(at) = fns.binary_search_by_key(&key, |f| f.key) else { continue };
+                let named = self
+                    .fns
+                    .iter()
+                    .find(|(k, _, _)| *k == key)
+                    .and_then(|(_, named, _)| named.as_ref())
+                    .copied()
+                    .ok_or(Stop::from(malformed("a fn word whose instance the evaluation did not name")))?;
+                fns.insert_shift(at, named);
+            }
+        }
+        Ok(fns)
+    }
+
+    fn vtables_named(&self, data: &DataRecord<Alloc<'a>>) -> R<'a, Vec<ConstVtable, Alloc<'a>>> {
+        let mut vtables: Vec<ConstVtable, Alloc<'a>> = Vec::new_in(self.alloc);
+        for a in data.allocs.iter() {
+            for r in a.relocs.iter() {
+                let DataTarget::Vtable(key) = r.target else { continue };
+                let Err(at) = vtables.binary_search_by_key(&key, |v| v.key) else { continue };
+                let named = self
+                    .vtables
+                    .iter()
+                    .find(|(k, _, _)| *k == key)
+                    .and_then(|(_, named, _)| named.as_ref())
+                    .copied()
+                    .ok_or(Stop::from(malformed("a vtable word whose table the evaluation did not name")))?;
+                vtables.insert_shift(at, named);
+            }
+        }
+        Ok(vtables)
+    }
+
+    fn type_ids_named(&self, data: &DataRecord<Alloc<'a>>) -> Vec<ConstTypeId, Alloc<'a>> {
+        let mut named: Vec<ConstTypeId, Alloc<'a>> = Vec::new_in(self.alloc);
+        if self.type_ids.is_empty() {
+            return named;
+        }
+        for a in data.allocs.iter() {
+            for window in a.bytes.windows(16) {
+                let Ok(arr) = <[u8; 16]>::try_from(window) else { continue };
+                let bits = u128::from_le_bytes(arr);
+                let Some(&(_, target)) = self.type_ids.iter().find(|&&(k, _)| k == bits) else { continue };
+                if let Err(at) = named.binary_search_by_key(&bits, |t| t.bits) {
+                    named.insert_shift(at, ConstTypeId { bits, target });
+                }
+            }
+        }
+        named
     }
 
     fn run_unified(&mut self, ir: VerifiedUnified<'w>, args: List) -> R<'a, DataRecord<Alloc<'a>>> {
@@ -824,6 +947,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         if self.frames.len() >= usize::try_from(self.limits.depth).unwrap_or(usize::MAX) {
             return Err(Refusal::CallDepth { limit: self.limits.depth }.into());
         }
+        self.read_add(self.world.code_id(item));
         let mut argv: Vec<PTy, Alloc<'a>> = Vec::new_in(self.alloc);
         argv.extend_from_slice(self.ground.view().list(args).map_err(|_| malformed("a call's arguments past the ground table"))?);
         let n = usize::try_from(body.locals()).map_err(|_| malformed("local count overflow"))?;
@@ -1635,8 +1759,10 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         }
         let code = self.world.code_id(item);
         let inst = instance_key(code, List::EMPTY, self.ground.view(), self.alloc).map_err(build_refusal)?;
-        match value_record(self.world, RecordKey::of(inst), item, List::EMPTY) {
+        let record_key = RecordKey::of(inst);
+        match value_record(self.world, record_key, item, List::EMPTY) {
             Ok(rec) => {
+                self.read_add(record_key.0);
                 let first = rec.data.allocs.first().ok_or(Stop::from(malformed("a record with no allocation")))?;
                 let len = u64::try_from(first.bytes.len()).map_err(|_| malformed("static record length overflow"))?;
                 let id = self.mem.allocate(len, first.align, false, Origin::Static(item))?;
@@ -1703,8 +1829,10 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                             } else {
                                 let code = self.world.code_id(s);
                                 let inst = instance_key(code, List::EMPTY, self.ground.view(), self.alloc).map_err(build_refusal)?;
-                                match value_record(self.world, RecordKey::of(inst), s, List::EMPTY) {
+                                let record_key = RecordKey::of(inst);
+                                match value_record(self.world, record_key, s, List::EMPTY) {
                                     Ok(srec) => {
+                                        self.read_add(record_key.0);
                                         let sfirst = srec.data.allocs.first().ok_or(Stop::from(malformed("a static record with no allocation")))?;
                                         let slen = u64::try_from(sfirst.bytes.len()).map_err(|_| malformed("static record length overflow"))?;
                                         let sid = self.mem.allocate(slen, sfirst.align, false, Origin::Static(s))?;
@@ -1737,7 +1865,9 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         }
         let code = self.world.code_id(key);
         let inst = instance_key(code, args, self.ground.view(), self.alloc).map_err(build_refusal)?;
-        let rec = value_record(self.world, RecordKey::of(inst), key, args).map_err(Stop::Need)?;
+        let record_key = RecordKey::of(inst);
+        let rec = value_record(self.world, record_key, key, args).map_err(Stop::Need)?;
+        self.read_add(record_key.0);
         let id = self.decode_record_into(rec, None)?;
         self.consts.push((key, args, id));
         Ok(id)
