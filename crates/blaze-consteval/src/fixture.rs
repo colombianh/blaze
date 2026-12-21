@@ -102,7 +102,7 @@ impl Types for Names<'_> {
             FinishTuple(usize),
             FinishArray(u64),
             FinishSlice,
-            FinishFnPtr { count: usize, has_ret: bool },
+            FinishFnPtr { count: usize, has_ret: bool, header: blaze_typeck::FnPtrHeader },
         }
         let mut work = Vec::new_in(heap());
         let mut vals: Vec<PTy> = Vec::new_in(heap());
@@ -163,23 +163,53 @@ impl Types for Names<'_> {
                             continue;
                         }
                         TypeRef::Never => PNode::Never,
-                        // A safe Rust-ABI fn pointer: the inputs, then the output last (unit when none is
-                        // written), as blaze-ladder's front reads one.
-                        TypeRef::FnPtr { params, ret, abi: None, unsafety: false, extern_: false, variadic: false, .. } => {
+                        // Any fn pointer: the inputs, then the output last (unit when none is written),
+                        // as blaze-ladder's front reads one. Its header carries the written ABI, safety and
+                        // variadic marker; no plain ABI string or an unknown ABI is refused by name.
+                        TypeRef::FnPtr { params, ret, abi, unsafety, extern_, variadic, .. } => {
+                            let abi = match (abi, extern_) {
+                                (None, false) => blaze_typeck::Abi::Rust,
+                                (None, true) => blaze_typeck::Abi::C,
+                                (Some(range), _) => {
+                                    let written = v.text_at(range)?;
+                                    let name = written
+                                        .trim()
+                                        .strip_prefix('"')
+                                        .and_then(|t| t.strip_suffix('"'))
+                                        .ok_or(refuse("an ABI that is no plain string"))?;
+                                    blaze_typeck::Abi::of_name(name).ok_or(refuse("an invalid or unknown ABI"))?
+                                }
+                            };
+                            if variadic && !abi.takes_c_variadic() {
+                                return Err(refuse("a variadic fn pointer with an ABI that has no variadics"));
+                            }
                             let rows = v.rows(params)?;
+                            let mut count = 0usize;
                             for &n in rows {
                                 let p = Param::decode(n)?;
+                                if p.variadic {
+                                    continue;
+                                }
                                 if p.ty.is_none() {
                                     return Err(refuse("a fn pointer parameter with no type"));
                                 }
+                                count += 1;
                             }
-                            let count = rows.len() + usize::from(ret.is_some());
-                            work.push(Step::FinishFnPtr { count, has_ret: ret.is_some() });
+                            count += usize::from(ret.is_some());
+                            let header = blaze_typeck::FnPtrHeader {
+                                abi,
+                                safety: if unsafety { blaze_typeck::Safety::Unsafe } else { blaze_typeck::Safety::Safe },
+                                c_variadic: variadic,
+                            };
+                            work.push(Step::FinishFnPtr { count, has_ret: ret.is_some(), header });
                             if let Some(r) = ret {
                                 work.push(Step::Visit(r));
                             }
                             for &n in rows.iter().rev() {
                                 let p = Param::decode(n)?;
+                                if p.variadic {
+                                    continue;
+                                }
                                 let pt = p.ty.ok_or(refuse("a fn pointer parameter with no type"))?;
                                 work.push(Step::Visit(pt));
                             }
@@ -217,7 +247,7 @@ impl Types for Names<'_> {
                     let elem = vals.pop().ok_or(refuse("type stack underflow"))?;
                     vals.push(tys.intern(PNode::Slice(elem))?);
                 }
-                Step::FinishFnPtr { count, has_ret } => {
+                Step::FinishFnPtr { count, has_ret, header } => {
                     if !has_ret {
                         let unit = tys.intern(PNode::Tuple(List::EMPTY))?;
                         vals.push(unit);
@@ -227,11 +257,6 @@ impl Types for Names<'_> {
                     let slice = vals.get(start..).ok_or(refuse("type stack underflow"))?;
                     let list = tys.intern_list(slice)?;
                     vals.truncate(start);
-                    let header = blaze_typeck::FnPtrHeader {
-                        abi: blaze_typeck::Abi::Rust,
-                        safety: blaze_typeck::Safety::Safe,
-                        c_variadic: false,
-                    };
                     vals.push(tys.intern(PNode::FnPtr(list, header))?);
                 }
             }

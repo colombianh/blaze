@@ -3,11 +3,15 @@
 //! `copy_nonoverlapping`, `write_via_move`, `forget`, `size_of_val`, `align_of_val`, etc.).
 
 use blaze_body::{BinOp, Operand, Ops};
+use blaze_build::BuildError;
+use blaze_build::vtable::VtableRef;
 use blaze_consteval::arith::{self, Plant};
-use blaze_consteval::mem::{Origin, PTR, Pointer, Scalar};
-use blaze_consteval::{Answer, Intrinsic, Layout, LayoutCx, LayoutFacts, Op, PanicPart, Refusal, eval_discriminant, frt_hash};
+use blaze_consteval::mem::{AllocId, Origin, PTR, Pointer, Scalar};
+use blaze_consteval::{
+    Answer, ConstVtable, Intrinsic, Layout, LayoutCx, LayoutFacts, Op, PanicPart, Refusal, eval_discriminant, frt_hash,
+};
 use blaze_own::{Alloc, String, Vec};
-use blaze_typeck::{AdtKind, CtorKind, ItemKey, List, Mutbl, Name, PNode, PTy, PTys};
+use blaze_typeck::{AdtKind, CtorKind, FnPtrHeader, ItemKey, List, Mutbl, Name, PNode, PTy, PTys};
 
 use crate::error::Fault;
 use crate::eval::{Machine, Opnd, Pl, R, Src, Stop, TypeIdTarget, layout_stop, malformed, unsupported};
@@ -489,7 +493,130 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 self.put(d, u128::from(matches!(self.node(ty)?, PNode::Ref(Mutbl::Mut, _) | PNode::Ptr(Mutbl::Mut, _))))
             }
             Intrinsic::TypeIdVtable => {
-                return Err(Stop::from(unsupported("`type_id_vtable` in body-eval")));
+                let (cid_op, tid_op) = two()?;
+                let d = need_dest(d)?;
+                let concrete_tid = self.read_type_id_op(cid_op)?;
+                let trait_tid = self.read_type_id_op(tid_op)?;
+                let concrete = self.lookup_type_id_ty(concrete_tid)?;
+                let trait_ty = self.lookup_type_id_ty(trait_tid)?;
+                let (none_v, some_v) = self.option_variants(d.ty)?;
+                if !matches!(self.node(trait_ty)?, PNode::Dynamic(_)) {
+                    return self.set_tag(d.ptr, d.ty, none_v);
+                }
+                let Some((principal, args)) = self.principal_of(trait_ty)? else {
+                    return self.set_tag(d.ptr, d.ty, none_v);
+                };
+                let holds = match self.world.implements_trait(concrete, principal, args, &mut *self.ground) {
+                    Err(e) => {
+                        return Err(match e {
+                            BuildError::MissingRecord { item } => {
+                                Stop::from(Refusal::Missing { what: "trait impls", item })
+                            }
+                            BuildError::Projection { trait_, name } => Stop::from(Refusal::Projection { trait_, name }),
+                            BuildError::OpaqueOwnerUnchecked { owner, .. } => {
+                                Stop::from(Refusal::Missing { what: "opaque defining body", item: owner })
+                            }
+                            BuildError::ClosureOwnerUnchecked { owner, .. } => {
+                                Stop::from(Refusal::Missing { what: "closure facts", item: owner })
+                            }
+                            BuildError::CoroutineOwnerUnchecked { owner, .. } => {
+                                Stop::from(Refusal::Missing { what: "coroutine facts", item: owner })
+                            }
+                            BuildError::Malformed { what } => Stop::from(Refusal::Malformed { what }),
+                            _ => Stop::from(Refusal::Unsupported { what: "selecting a trait impl in `type_id_vtable`" }),
+                        });
+                    }
+                    Ok(answer) => match blaze_consteval::fact_or_need(answer) {
+                        Ok(value) => value,
+                        Err(Some(need)) => return Err(Stop::Need(need)),
+                        Err(None) => {
+                            return Err(Stop::from(Refusal::Missing {
+                                what: "`type_id_vtable` trait check",
+                                item: principal,
+                            }));
+                        }
+                    },
+                };
+                if !holds {
+                    return self.set_tag(d.ptr, d.ty, none_v);
+                }
+                let key = self.vtable_key_of(concrete, principal, args)?;
+                let named = ConstVtable { key, vtable: VtableRef { concrete, principal, args } };
+                let vt_id = self.vtable_alloc(key, Some(named))?;
+                let ft = self.field_ty(d.ty, some_v, 0)?;
+                let off = self.field_offset(d.ty, some_v, 0)?;
+                if self.size(ft)? != PTR {
+                    return Err(malformed("`type_id_vtable` option payload is not a pointer").into());
+                }
+                self.mem_write(
+                    d.ptr.at(off),
+                    PTR,
+                    Scalar::Ptr(Pointer { alloc: vt_id, offset: 0 }),
+                )?;
+                self.set_tag(d.ptr, d.ty, some_v)
+            }
+            Intrinsic::BlazeTypeNameOf => {
+                let tid = self.read_type_id_op(one()?)?;
+                let ty = self.lookup_type_id_ty(tid)?;
+                let d = need_dest(d)?;
+                self.intrinsic_type_name(ty, d)
+            }
+            Intrinsic::OffsetOf => {
+                let t = t0.ok_or(Stop::from(malformed("`offset_of` with no type")))?;
+                let (v_op, f_op) = two()?;
+                let variant = u32::try_from(self.int(v_op)?).map_err(|_| malformed("`offset_of` variant past `u32`"))?;
+                let field = u32::try_from(self.int(f_op)?).map_err(|_| malformed("`offset_of` field past `u32`"))?;
+                let d = need_dest(d)?;
+                self.field_ty(t, variant, field)?;
+                let off = self.field_offset(t, variant, field)?;
+                self.put(d, u128::from(off))
+            }
+            Intrinsic::FieldRepresentingTypeName => {
+                let frt = self.read_type_id_op(one()?)?;
+                let (base, variant, field) = self.lookup_type_id_field(frt)?;
+                self.field_ty(base, variant, field)?;
+                let d = need_dest(d)?;
+                self.intrinsic_blaze_field_name(base, u128::from(variant), u128::from(field), d)
+            }
+            Intrinsic::TypeIdVariantName => {
+                let tid = self.read_type_id_op(one()?)?;
+                let ty = self.lookup_type_id_ty(tid)?;
+                let variant_raw = self.int(op1.ok_or(Stop::from(malformed("`type_id_variant_name` arguments")))?)?;
+                let variant = u32::try_from(variant_raw)
+                    .map_err(|_| malformed("`type_id_variant_name` variant past `u32`"))?;
+                let PNode::Adt(key, _) = self.node(ty)? else {
+                    return Err(unsupported("`type_id_variant_name` of a type that is not an enum").into());
+                };
+                let adt = self
+                    .world
+                    .adt(key)
+                    .ok_or(Stop::from(Refusal::Missing { what: "ADT definition", item: key }))?;
+                if adt.kind != AdtKind::Enum {
+                    return Err(unsupported("`type_id_variant_name` of a type that is not an enum").into());
+                }
+                let count = adt.variants.len();
+                if usize::try_from(variant).map_or(true, |v| v >= count) {
+                    return Err(Stop::from(Refusal::OutOfBounds {
+                        offset: u64::from(variant),
+                        size: 1,
+                        len: u64::try_from(count).unwrap_or(u64::MAX),
+                    }));
+                }
+                let d = need_dest(d)?;
+                self.intrinsic_blaze_variant_name(ty, u128::from(variant), d)
+            }
+            Intrinsic::TypeIdFunctionPtr => {
+                let tid = self.read_type_id_op(one()?)?;
+                let ty = self.lookup_type_id_ty(tid)?;
+                let d = need_dest(d)?;
+                let (none_v, some_v) = self.option_variants(d.ty)?;
+                let PNode::FnPtr(sig, header) = self.node(ty)? else {
+                    return self.set_tag(d.ptr, d.ty, none_v);
+                };
+                let payload_ty = self.field_ty(d.ty, some_v, 0)?;
+                let payload_off = self.field_offset(d.ty, some_v, 0)?;
+                self.write_fn_ptr_value(d.ptr.at(payload_off), payload_ty, sig, header)?;
+                self.set_tag(d.ptr, d.ty, some_v)
             }
             Intrinsic::AssertInhabited | Intrinsic::AssertZeroValid | Intrinsic::AssertMemUninitializedValid => {
                 let t = t0.ok_or(Stop::from(malformed("validity assertion type argument")))?;
@@ -1358,6 +1485,122 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
     }
 
     // ---- TypeId reflection helpers ----
+
+    fn static_bytes(&mut self, bytes: &[u8]) -> R<'a, (AllocId, u128)> {
+        let len = u128::try_from(bytes.len()).map_err(|_| malformed("a string past `u128`"))?;
+        let len_u64 = u64::try_from(len).map_err(|_| malformed("a string past `u64`"))?;
+        let id = self.mem.allocate(len_u64, 0, false, Origin::Data)?;
+        self.mem.fill(id, bytes, &[])?;
+        Ok((id, len))
+    }
+
+    fn field_named(&self, t: PTy, name: &str) -> R<'a, u32> {
+        let PNode::Adt(key, _) = self.node(t)? else {
+            return Err(malformed("a reflection struct that is not an ADT").into());
+        };
+        let adt = self
+            .world
+            .adt(key)
+            .ok_or(Stop::from(Refusal::Missing { what: "ADT definition", item: key }))?;
+        let v = adt.variants.first().ok_or(Stop::from(malformed("a reflection struct with no variant")))?;
+        let want = Name::of(name);
+        let j = (0..v.fields.len)
+            .find(|&j| adt.fields.get((v.fields.start + j) as usize).is_some_and(|f| f.name == want))
+            .ok_or(Stop::from(malformed("a core reflection struct without a field the evaluator fills")))?;
+        u32::try_from(j).map_err(|_| malformed("a reflection field index past `u32`").into())
+    }
+
+    /// Writes the core `FnPtr` reflection struct at `base` of type `t`: the same fields the old
+    /// machine fills, including the `&'static [TypeId]` inputs allocation and the `Abi` variant.
+    fn write_fn_ptr_value(&mut self, base: Pointer, t: PTy, sig: List, header: FnPtrHeader) -> R<'a, ()> {
+        let tys: Vec<PTy, Alloc<'a>> = {
+            let list = self
+                .ground
+                .view()
+                .list(sig)
+                .map_err(|_| malformed("a fn pointer's types past the ground table"))?;
+            let mut v = Vec::with_capacity_in(list.len(), self.alloc);
+            v.extend_from_slice(list);
+            v
+        };
+        let (&output, inputs) = tys.split_last().ok_or_else(|| Stop::from(malformed("a fn pointer with no output type")))?;
+        let count = u64::try_from(inputs.len()).map_err(|_| malformed("a fn pointer's inputs past `u64`"))?;
+        let mut id_bytes: Vec<u8, Alloc<'a>> = Vec::with_capacity_in((16 * count) as usize, self.alloc);
+        for &input in inputs.iter() {
+            let bits = self.record_type_id(input)?;
+            id_bytes.extend_from_slice(&bits.to_le_bytes());
+        }
+        let ids = self.mem.allocate(16 * count, 3, false, Origin::Data)?;
+        self.mem.fill(ids, &id_bytes, &[])?;
+
+        let abi_index = self.field_named(t, "abi")?;
+        let abi_ty = self.field_ty(t, 0, abi_index)?;
+        let abi_off = self.field_offset(t, 0, abi_index)?;
+        let abi_at = base.at(abi_off);
+        let PNode::Adt(abi_key, _) = self.node(abi_ty)? else {
+            return Err(malformed("a core reflection `FnPtr::abi` that is not an ADT").into());
+        };
+        let abi_adt = self
+            .world
+            .adt(abi_key)
+            .ok_or(Stop::from(Refusal::Missing { what: "ADT definition", item: abi_key }))?;
+        let (variant_name, named) = match header.abi {
+            blaze_typeck::Abi::Rust => ("ExternRust", None),
+            blaze_typeck::Abi::C => ("ExternC", None),
+            other => ("Named", Some(other.name())),
+        };
+        let vi = abi_adt
+            .variants
+            .iter()
+            .position(|v| v.name == Name::of(variant_name))
+            .ok_or(Stop::from(malformed("a core reflection `Abi` without the expected variant")))?;
+        let vi_u32 = u32::try_from(vi).map_err(|_| malformed("a core reflection variant index overflow"))?;
+        if let Some(name) = named {
+            let (id, len) = self.static_bytes(name.as_bytes())?;
+            let ft = self.field_ty(abi_ty, vi_u32, 0)?;
+            let off = self.field_offset(abi_ty, vi_u32, 0)?;
+            let fp = abi_at.at(off);
+            let want = self.size(ft)?;
+            if want == 2 * PTR {
+                self.mem_write(fp, PTR, Scalar::Ptr(Pointer { alloc: id, offset: 0 }))?;
+                self.mem_write(fp.at(PTR), PTR, Scalar::Int(len))?;
+            } else {
+                return Err(malformed("a core reflection `Abi::Named` payload that is not a `&str`").into());
+            }
+        }
+        self.set_tag(abi_at, abi_ty, vi_u32)?;
+
+        let out_index = self.field_named(t, "output")?;
+        let out_ty = self.field_ty(t, 0, out_index)?;
+        let out_off = self.field_offset(t, 0, out_index)?;
+        let out_bits = self.record_type_id(output)?;
+        self.write_type_id(out_bits, Pl { ptr: base.at(out_off), meta: None, ty: out_ty, variant: 0 })?;
+
+        let in_index = self.field_named(t, "inputs")?;
+        let in_ty = self.field_ty(t, 0, in_index)?;
+        let in_off = self.field_offset(t, 0, in_index)?;
+        if self.size(in_ty)? != 2 * PTR {
+            return Err(malformed("a core reflection `FnPtr::inputs` that is not a slice").into());
+        }
+        let in_at = base.at(in_off);
+        self.mem_write(in_at, PTR, Scalar::Ptr(Pointer { alloc: ids, offset: 0 }))?;
+        self.mem_write(in_at.at(PTR), PTR, Scalar::Int(u128::from(count)))?;
+
+        let fields: [(&str, u128); 4] = [
+            ("is_unsafe", u128::from(header.safety == blaze_typeck::Safety::Unsafe)),
+            ("variadic", u128::from(header.c_variadic)),
+            ("is_splatted", 0),
+            ("splatted_index", 0),
+        ];
+        for (name, val) in fields {
+            let j = self.field_named(t, name)?;
+            let ft = self.field_ty(t, 0, j)?;
+            let off = self.field_offset(t, 0, j)?;
+            self.put(Pl { ptr: base.at(off), meta: None, ty: ft, variant: 0 }, val)?;
+        }
+        Ok(())
+    }
+
 
     fn record_type_id(&mut self, t: PTy) -> R<'a, u128> {
         let bits = blaze_build::instance::type_id_hash(t, self.ground.view(), self.alloc).map_err(|_| {

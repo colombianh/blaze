@@ -2217,7 +2217,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         Ok(())
     }
 
-    fn principal_of(&self, t: PTy) -> R<'a, Option<(ItemKey, List)>> {
+    pub(crate) fn principal_of(&self, t: PTy) -> R<'a, Option<(ItemKey, List)>> {
         let view = self.ground.view();
         let PNode::Dynamic(l) = view.node(t).map_err(|_| malformed("a type past the ground table"))? else {
             return Err(malformed("a trait object's principal asked of another type").into());
@@ -2232,7 +2232,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         })
     }
 
-    fn vtable_key_of(&mut self, concrete: PTy, principal: ItemKey, args: List) -> R<'a, VtableKey> {
+    pub(crate) fn vtable_key_of(&mut self, concrete: PTy, principal: ItemKey, args: List) -> R<'a, VtableKey> {
         let mut args_buf: Vec<PTy, Alloc<'a>> = Vec::new_in(self.alloc);
         args_buf.extend_from_slice(
             self.ground
