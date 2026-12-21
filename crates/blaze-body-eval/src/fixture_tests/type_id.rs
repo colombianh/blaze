@@ -12,12 +12,13 @@
 //! `other => unsupported(..)`), every constant here is refused with `Unsupported { what:
 //! "type_id" }`.
 
+use super::FixtureEval as _;
 use blaze_own::Alloc;
 use blaze_typeck::{PNode, PortableTys, UintTy};
 
 use super::{eval_int, world};
-use crate::Intrinsic;
-use crate::fixture::World;
+use blaze_consteval::Intrinsic;
+use blaze_consteval::fixture::World;
 
 /// The hash of `u8`, `u32` and `(u8, u32)` from a table of their own: the one function's value,
 /// independent of the table (and so of the world) the type is interned in.
@@ -196,7 +197,7 @@ fn a_type_id_made_by_one_evaluation_is_reflected_on_in_another() {
     let held = w.eval("TID_U32").expect("evaluates");
     assert_eq!(held.type_ids.len(), 1, "the one id its bytes hold");
     assert_eq!(held.type_ids[0].bits, u32_bits);
-    assert!(matches!(held.type_ids[0].target, crate::TypeIdTarget::Ty(_)));
+    assert!(matches!(held.type_ids[0].target, blaze_consteval::TypeIdTarget::Ty(_)));
     let none = w.eval("SIGNED").expect("evaluates");
     assert!(none.type_ids.is_empty(), "an id made but not held is not named");
 

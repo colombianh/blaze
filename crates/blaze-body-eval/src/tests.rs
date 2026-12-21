@@ -338,6 +338,22 @@ impl ConstWorld for Tw {
     fn explicit_discriminant(&self, adt: ItemKey, variant: u32) -> blaze_consteval::Answer<ItemKey, blaze_consteval::Need> {
         self.w.explicit_discriminant(adt, variant)
     }
+    fn drop_impl(
+        &self,
+        ty: PTy,
+        ground: &mut PortableTys<'_>,
+    ) -> Result<blaze_consteval::Answer<Option<ItemKey>, blaze_consteval::Need>, blaze_build::BuildError> {
+        match ground.view().node(ty) {
+            Ok(PNode::Adt(key, _)) => Ok(blaze_consteval::Answer::have(self.drop_adts.contains(&key).then_some(CALLEE))),
+            Ok(_) => Err(blaze_build::BuildError::Malformed {
+                what: "a `Drop` impl asked of a type that is not an ADT",
+            }),
+            Err(_) => Ok(blaze_consteval::Answer::absent()),
+        }
+    }
+    fn manually_drop(&self) -> blaze_consteval::Answer<Option<ItemKey>, blaze_consteval::Need> {
+        blaze_consteval::Answer::have(None)
+    }
     fn fn_trait_method(&self, which: FnTrait) -> FnTraitMethod {
         if which == FnTrait::FnOnce
             && let Some(item) = self.fn_once_item
@@ -2381,7 +2397,9 @@ fn eval_unified_bzir01_offset_of_cstr_and_bzcv01_round_trip() {
     let u8_ty = from.intern(PNode::Uint(UintTy::U8)).unwrap();
     let u64_ty = from.intern(PNode::Uint(UintTy::U64)).unwrap();
     let usize_ty = from.intern(PNode::Uint(UintTy::Usize)).unwrap();
-    let pair_l = from.intern_list(&[u8_ty, u64_ty]).unwrap();
+    // Layout places tuple fields in decreasing alignment (blaze-build layout.rs): `u64`
+    // first at offset 0, then `u8` at offset 8, so field 1 is the non-zero offset.
+    let pair_l = from.intern_list(&[u64_ty, u8_ty]).unwrap();
     let pair_ty = from.intern(PNode::Tuple(pair_l)).unwrap();
     let slice_u8 = from.intern(PNode::Slice(u8_ty)).unwrap();
     let ref_slice_u8 = from.intern(PNode::Ref(Mutbl::Not, slice_u8)).unwrap();

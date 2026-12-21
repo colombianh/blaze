@@ -8,11 +8,12 @@
 //! `call_once` alone, without the closure in its arguments (`A` and `B` would share a target);
 //! a world that names no `call_once` answered with a guess instead of the named refusal.
 
+use super::FixtureEval as _;
 use super::{refusal, world};
-use crate::{FnTraitMethod, Refusal};
-use crate::record::DataTarget;
+use blaze_consteval::{FnTraitMethod, Refusal};
+use blaze_consteval::DataTarget;
 
-fn fn_target(w: &mut crate::fixture::World, name: &str) -> blaze_build::InstanceKey {
+fn fn_target(w: &mut blaze_consteval::fixture::World, name: &str) -> blaze_build::InstanceKey {
     let r = w.eval(name).unwrap_or_else(|e| panic!("`{name}`: {:?}", e.refusal));
     assert_eq!(r.data.allocs.len(), 1, "`{name}`: one word, the pointer");
     assert_eq!(r.data.allocs[0].bytes.len(), 8, "`{name}`: a thin fn pointer");
@@ -66,7 +67,7 @@ fn pending_call_once_names_the_trait_and_resolves_when_loaded() {
     w.konst("A", "fn(u32) -> u32", "|x| x");
     w.build();
 
-    w.fn_once = FnTraitMethod::Pending { trait_ };
+    w.set_fn_once(FnTraitMethod::Pending { trait_ });
     let e = w.eval("A").expect_err("the trait's members are pending");
     assert!(matches!(e.refusal, Refusal::Missing { item, .. } if item == trait_), "{e:?}");
 

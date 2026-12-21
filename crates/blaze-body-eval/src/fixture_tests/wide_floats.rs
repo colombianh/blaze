@@ -17,6 +17,7 @@
 //! case is refused before any arithmetic; with soft.rs `round_pack` rounding toward zero (no
 //! `m += 1`), `MAX`'s literal still gives `MAX` but `TENTH` (0.1 at f128) ends in 9.
 
+use super::FixtureEval as _;
 use super::{eval_int, world};
 
 const F128_MAX: u128 = 0x7ffe_ffff_ffff_ffff_ffff_ffff_ffff_ffff;

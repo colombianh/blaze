@@ -15,8 +15,8 @@
 use core::cmp::Ordering;
 
 use blaze_body::{
-    AggregateKind, AssertKind, BinOp, Block, Callee, CalleeId, CastKind, Const, ConstKind, Local, Operand, Ops,
-    PTysView, Place, Proj, Stmt, StmtKind, UnOp, Value, Verified, VerifiedUnified,
+    AggregateKind, AssertKind, BinOp, Block, Callee, CalleeId, CastKind, Const, ConstKind, Local, LocalKind, Operand,
+    Ops, PTysView, Place, Proj, Stmt, StmtKind, UnOp, Value, Verified, VerifiedUnified,
 };
 use blaze_build::vtable::{VtableKey, VtableRef, vtable_key};
 use blaze_build::{BuildError, FnTrait, Instance, InstanceKey, closure_method_key_args, ground, instance_key};
@@ -25,8 +25,8 @@ use blaze_consteval::layout::{Stop as LayoutStop, Tag};
 use blaze_consteval::mem::{AllocId, Memory, Origin, PTR, Pointer, Scalar};
 use blaze_consteval::{
     Answer, ConstFn, ConstRecord, ConstTypeId, ConstVtable, DataAlloc, DataRecord, DataReloc, DataTarget, FnKind,
-    FnTraitMethod, Intrinsic, Layout, LayoutCx, LayoutFacts, Limits, Need, NeedKind, Op, RecordKey, Refusal,
-    eval_discriminant,
+    FnTraitMethod, Intrinsic, Layout, LayoutCx, LayoutFacts, Limits, Need, NeedKind, Op, PanicPart, RecordKey,
+    Refusal, eval_discriminant,
 };
 use blaze_ids::ContentId;
 use blaze_own::{Alloc, Vec};
@@ -52,6 +52,7 @@ fn new_machine<'w, 'g, 't, 'a, W: BodyWorld, L: Layout>(
         promoted: Vec::new_in(alloc),
         anons: Vec::new_in(alloc),
         statics: Vec::new_in(alloc),
+        decoded: Vec::new_in(alloc),
         fns: Vec::new_in(alloc),
         vtables: Vec::new_in(alloc),
         type_names: Vec::new_in(alloc),
@@ -486,6 +487,11 @@ pub(crate) struct Frame<'w, 'a> {
     ret: Ret,
 }
 
+/// Sentinel allocation id of a provenance-free place: its `ptr.offset` is the integer address
+/// a raw deref of an integer pointer formed (never a live allocation index, which stays below
+/// `u32::MAX`).
+pub(crate) const NO_ALLOC: u32 = u32::MAX;
+
 /// A place: where it is, its metadata if unsized (slice length or vtable pointer), its ground
 /// type, the variant a downcast selected (0 otherwise).
 #[derive(Clone, Copy)]
@@ -538,6 +544,9 @@ pub(crate) struct Machine<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> {
     pub(crate) anons: Vec<(ItemKey, ExprId, List, AllocId), Alloc<'a>>,
     /// Static allocations cached by item, tracking load status and `static mut`.
     pub(crate) statics: Vec<(ItemKey, StaticSlot), Alloc<'a>>,
+    /// Constant-record root allocations decoded in this evaluation (a borrow of one makes its
+    /// own copy, as two uses may be two program temporaries: the old machine's `decoded`).
+    decoded: Vec<AllocId, Alloc<'a>>,
     /// Deduplicated fn pointer allocations and their known `ConstFn` targets.
     pub(crate) fns: Vec<(InstanceKey, Option<ConstFn>, AllocId), Alloc<'a>>,
     /// Deduplicated vtable allocations and their known `ConstVtable` metadata.
@@ -715,6 +724,9 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
     }
 
     pub(crate) fn ensure_loaded(&self, id: AllocId) -> R<'a, ()> {
+        if id.0 == NO_ALLOC {
+            return Err(Refusal::IntAsPointer.into());
+        }
         if let Some(&(item, slot)) = self.statics.iter().find(|(_, s)| s.id == id) {
             if slot.mut_static {
                 return Err(Refusal::MutableStatic { item }.into());
@@ -727,22 +739,34 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
     }
 
     pub(crate) fn alloc_len(&self, id: AllocId) -> R<'a, u64> {
+        if id.0 == NO_ALLOC {
+            return Err(Refusal::IntAsPointer.into());
+        }
         self.ensure_loaded(id)?;
         let bytes = self.mem.bytes(id)?;
         u64::try_from(bytes.len()).map_err(|_| malformed("allocation length past u64").into())
     }
 
     pub(crate) fn mem_read(&self, p: Pointer, size: u64) -> R<'a, Scalar> {
+        if p.alloc.0 == NO_ALLOC {
+            return Err(Refusal::IntAsPointer.into());
+        }
         self.ensure_loaded(p.alloc)?;
         Ok(self.mem.read(p, size)?)
     }
 
     pub(crate) fn mem_read_bytes(&self, p: Pointer, size: u64) -> R<'a, &[u8]> {
+        if p.alloc.0 == NO_ALLOC {
+            return Err(Refusal::IntAsPointer.into());
+        }
         self.ensure_loaded(p.alloc)?;
         Ok(self.mem.read_bytes(p, size)?)
     }
 
     pub(crate) fn mem_write(&mut self, p: Pointer, size: u64, v: Scalar) -> R<'a, ()> {
+        if p.alloc.0 == NO_ALLOC {
+            return Err(Refusal::IntAsPointer.into());
+        }
         self.ensure_loaded(p.alloc)?;
         Ok(self.mem.write(p, size, v)?)
     }
@@ -786,6 +810,12 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
     }
 
     pub(crate) fn mem_copy(&mut self, src: Pointer, dst: Pointer, size: u64) -> R<'a, ()> {
+        if size == 0 {
+            return Ok(());
+        }
+        if src.alloc.0 == NO_ALLOC || dst.alloc.0 == NO_ALLOC {
+            return Err(Refusal::IntAsPointer.into());
+        }
         self.ensure_loaded(src.alloc)?;
         self.ensure_loaded(dst.alloc)?;
         self.mem.copy(src, dst, size)?;
@@ -793,11 +823,17 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
     }
 
     pub(crate) fn mem_deinit(&mut self, p: Pointer, size: u64) -> R<'a, ()> {
+        if p.alloc.0 == NO_ALLOC {
+            return Err(Refusal::IntAsPointer.into());
+        }
         self.ensure_loaded(p.alloc)?;
         Ok(self.mem.deinit(p, size)?)
     }
 
     pub(crate) fn mem_memset(&mut self, p: Pointer, size: u64, byte: u8) -> R<'a, ()> {
+        if p.alloc.0 == NO_ALLOC {
+            return Err(Refusal::IntAsPointer.into());
+        }
         self.ensure_loaded(p.alloc)?;
         Ok(self.mem.memset(p, size, byte)?)
     }
@@ -894,8 +930,77 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         }
     }
 
+    fn panic_part(&mut self, op: Operand) -> R<'a, PanicPart<'a>> {
+        let o = self.operand(op)?;
+        let res = (|| -> R<'a, PanicPart<'a>> {
+            match self.node(o.ty)? {
+                PNode::Ref(_, s) if matches!(self.node(s)?, PNode::Str) => {
+                    let p = match o.src {
+                        Src::At(p) => p,
+                        Src::Temp(id) => Pointer { alloc: id, offset: 0 },
+                        Src::Imm(_) => return Ok(PanicPart::Other),
+                    };
+                    let Scalar::Ptr(ptr) = self.mem_read(p, PTR)? else { return Ok(PanicPart::Other) };
+                    let Scalar::Int(n) = self.mem_read(p.at(PTR), PTR)? else { return Ok(PanicPart::Other) };
+                    let len = u64::try_from(n).map_err(|_| malformed("a panic string length past u64"))?;
+                    self.ensure_loaded(ptr.alloc)?;
+                    let slice = self.mem_read_bytes(ptr, len)?;
+                    let mut bytes = Vec::with_capacity_in(slice.len(), self.alloc);
+                    bytes.extend_from_slice(slice);
+                    Ok(PanicPart::Str(bytes))
+                }
+                PNode::Int(_) => {
+                    let s = self.read(o)?;
+                    let v = self.uint(s)?;
+                    let (bits, _) = arith::int_info(self.node(o.ty)?).ok_or(Stop::from(malformed("a panic integer of no integer type")))?;
+                    Ok(PanicPart::Int(arith::sext(v, bits)))
+                }
+                PNode::Uint(_) => {
+                    let s = self.read(o)?;
+                    Ok(PanicPart::Uint(self.uint(s)?))
+                }
+                _ => Ok(PanicPart::Other),
+            }
+        })();
+        self.release(o);
+        res
+    }
+
+    fn panic_parts(&mut self, body: Verified<'w>, args: Ops) -> R<'a, Vec<PanicPart<'a>, Alloc<'a>>> {
+        let mut parts = Vec::new_in(self.alloc);
+        for op in body.ops(args) {
+            parts.push(self.panic_part(op)?);
+        }
+        Ok(parts)
+    }
+
+    fn operand_ty(&mut self, op: Operand) -> R<'a, PTy> {
+        match op {
+            Operand::Copy(p) | Operand::Move(p) => Ok(self.place(p)?.ty),
+            Operand::Const(c) => {
+                let f = self.top()?;
+                self.ground_ty(f.body.konst(c).ty)
+            }
+        }
+    }
+
     fn assert_fault(&mut self, kind: AssertKind, msg: Ops) -> R<'a, Stop<'a>> {
         let refusal = match kind {
+            AssertKind::Overflow(op @ (BinOp::Shl | BinOp::Shr)) => {
+                let body = self.top()?.body;
+                let mut ops = body.ops(msg);
+                let (Some(l), Some(r)) = (ops.next(), ops.next()) else {
+                    return Err(malformed("a shift overflow assert without its operands").into());
+                };
+                let lty = self.operand_ty(l)?;
+                let rty = self.operand_ty(r)?;
+                let (bits, _) = arith::int_info(self.node(lty)?).ok_or(Stop::from(malformed("a shift of a type that is no integer")))?;
+                let (rb, rsigned) = arith::int_info(self.node(rty)?).ok_or(Stop::from(malformed("a shift amount of a type that is no integer")))?;
+                let y = self.int(r)?;
+                let amount = if rsigned { arith::sext(y, rb) } else { i128::try_from(y).unwrap_or(i128::MAX) };
+                let _ = op;
+                Refusal::ShiftTooFar { amount, bits }
+            }
             AssertKind::Overflow(op) => Refusal::Overflow { op: op_of(op)? },
             AssertKind::OverflowNeg => Refusal::Overflow { op: Op::Neg },
             AssertKind::DivisionByZero => Refusal::DivByZero,
@@ -994,7 +1099,9 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 let Some(&ty) = self.cached_tys.get(tys_start_usize + l) else {
                     return Err(malformed("a local past the frame").into());
                 };
-                match self.allocate_local(ty) {
+                let li = u32::try_from(l).map_err(|_| malformed("a local past u32"))?;
+                let kind = body.local(Local(li)).kind;
+                match self.allocate_local(ty, kind) {
                     Ok(id) => locals.push(Some(id)),
                     Err(e) => {
                         for lid in locals.iter().flatten() {
@@ -1031,16 +1138,25 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
             .ok_or_else(|| malformed("a local past the frame").into())
     }
 
-    fn allocate_local(&mut self, ty: PTy) -> R<'a, AllocId> {
+    fn allocate_local(&mut self, ty: PTy, kind: LocalKind) -> R<'a, AllocId> {
         let (size, align) = self.size_align(ty)?;
-        Ok(self.mem.allocate(size, align, true, Origin::Local)?)
+        // A compiler temporary is not a named object of the program: its storage may be merged
+        // with another temporary's (two reads of a constant, two equal temporaries), so it has
+        // data origin, not a local's own address.
+        let origin = match kind {
+            LocalKind::Temp(..) => Origin::Data,
+            _ => Origin::Local,
+        };
+        Ok(self.mem.allocate(size, align, true, origin)?)
     }
 
     fn storage_live(&mut self, l: Local) -> R<'a, ()> {
         let idx = usize::try_from(l.0).map_err(|_| malformed("a local past the frame"))?;
-        let f = self.top()?;
-        let ty = self.local_ty(f, idx)?;
-        let id = self.allocate_local(ty)?;
+        let (ty, kind) = {
+            let f = self.top()?;
+            (self.local_ty(f, idx)?, f.body.local(l).kind)
+        };
+        let id = self.allocate_local(ty, kind)?;
         let slot = self
             .top_mut()?
             .locals
@@ -1101,6 +1217,9 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         };
         match self.world.fn_kind(item) {
             FnKind::Const => {
+                if let Some(feature) = eval_fact(self.world.const_unstable_denied(self.top()?.item, item))? {
+                    return Err(Refusal::UnstableConstFn { item, feature }.into());
+                }
                 let f = self.frame(item, iargs, Ret::Call { dest: d.map(|d| d.ptr), target })?;
                 let mut k = 1usize;
                 for op in body.ops(args) {
@@ -1136,8 +1255,10 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 self.set_tag(d.ptr, d.ty, variant)?;
                 self.jump_opt(target)
             }
-            // The panic's message is not formatted yet (see the report: NOT DONE).
-            FnKind::Panic => Err(Refusal::Panic { parts: Vec::new_in(self.alloc) }.into()),
+            FnKind::Panic => {
+                let parts = self.panic_parts(body, args)?;
+                Err(Refusal::Panic { parts }.into())
+            }
             FnKind::Intrinsic(Intrinsic::ConstEvalSelect) => self.call_const_eval_select(args, d, target),
             FnKind::Intrinsic(i) => {
                 self.intrinsic(i, iargs, args, d)?;
@@ -1158,6 +1279,9 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         let (item, iargs) = self.resolve(key, gargs)?;
         match self.world.fn_kind(item) {
             FnKind::Const => {
+                if let Some(feature) = eval_fact(self.world.const_unstable_denied(self.top()?.item, item))? {
+                    return Err(Refusal::UnstableConstFn { item, feature }.into());
+                }
                 let f = self.frame(item, iargs, ret)?;
                 let mut k = 1usize;
                 for op in body.ops(args) {
@@ -1198,7 +1322,10 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 self.set_tag(d.ptr, d.ty, variant)?;
                 self.ret()
             }
-            FnKind::Panic => Err(Refusal::Panic { parts: Vec::new_in(self.alloc) }.into()),
+            FnKind::Panic => {
+                let parts = self.panic_parts(body, args)?;
+                Err(Refusal::Panic { parts }.into())
+            }
             FnKind::Intrinsic(Intrinsic::ConstEvalSelect) => {
                 Err(unsupported("`become const_eval_select` in a constant").into())
             }
@@ -1270,7 +1397,10 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 FnKind::NotConst => Err(Refusal::NotConstFn { item }.into()),
                 FnKind::UnknownIntrinsic => Err(Refusal::UnknownIntrinsic { item }.into()),
                 FnKind::Missing(fact) => Err(Refusal::FnFact { item, fact }.into()),
-                FnKind::Panic => Err(Refusal::Panic { parts: Vec::new_in(self.alloc) }.into()),
+                FnKind::Panic => {
+                    let parts = self.panic_parts(body, args)?;
+                    Err(Refusal::Panic { parts }.into())
+                }
                 _ => Err(unsupported("`const_eval_select` targeting a constructor or intrinsic").into()),
             }
         })();
@@ -1406,7 +1536,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 };
                 // The unsized tail field keeps the place's metadata.
                 let meta = if self.is_unsized(fty)? { pl.meta } else { None };
-                Ok(Pl { ptr: pl.ptr.at(off), meta, ty: fty, variant: 0 })
+                self.place_offset(pl, off, meta, fty, 0)
             }
             Proj::Deref => match self.node(pl.ty)? {
                 PNode::Ref(_, t) | PNode::Ptr(_, t) => self.deref(pl.ptr, t),
@@ -1459,26 +1589,59 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 };
                 let stride = self.size(elem)?;
                 let byte_off = from.checked_mul(stride).ok_or(Stop::from(Refusal::OutOfBounds { offset: u64::MAX, size: 0, len }))?;
-                let ptr = pl.ptr.at(byte_off);
                 match self.node(pl.ty)? {
                     PNode::Array(..) => {
                         let count = self.ground.usize_value(n).map_err(|_| malformed("a subslice's length"))?;
                         let ty = self.ground.intern(PNode::Array(elem, count)).map_err(|_| malformed("a subslice's type"))?;
-                        Ok(Pl { ptr, meta: None, ty, variant: 0 })
+                        self.place_offset(pl, byte_off, None, ty, 0)
                     }
-                    _ => Ok(Pl { ptr, meta: Some(Scalar::Int(u128::from(n))), ty: pl.ty, variant: 0 }),
+                    _ => self.place_offset(pl, byte_off, Some(Scalar::Int(u128::from(n))), pl.ty, 0),
                 }
             }
             Proj::Downcast(v) => Ok(Pl { variant: v, ..pl }),
         }
     }
 
+    /// Offsets a place by `off` bytes (field or index projection), replacing its metadata with
+    /// `meta`. A zero-byte projection preserves provenance-free and dangling places as Rust's
+    /// `&raw const (*p).first_field` allows; a non-zero projection requires a live allocation
+    /// and (when its size is loaded) stays within `0..=len`.
+    fn place_offset(&self, pl: Pl, off: u64, meta: Option<Scalar>, ty: PTy, variant: u32) -> R<'a, Pl> {
+        if off == 0 {
+            return Ok(Pl { ptr: pl.ptr, meta, ty, variant });
+        }
+        if pl.ptr.alloc.0 == NO_ALLOC {
+            return Err(Refusal::IntAsPointer.into());
+        }
+        let a = self.mem.get(pl.ptr.alloc)?;
+        if !a.is_live() {
+            return Err(Refusal::Dangling.into());
+        }
+        let new_off = pl.ptr.offset.checked_add(off).ok_or(Stop::from(Refusal::OutOfBounds {
+            offset: u64::MAX,
+            size: 0,
+            len: a.len(),
+        }))?;
+        if a.is_loaded() && new_off > a.len() {
+            return Err(Refusal::OutOfBounds { offset: new_off, size: 0, len: a.len() }.into());
+        }
+        Ok(Pl { ptr: Pointer { alloc: pl.ptr.alloc, offset: new_off }, meta, ty, variant })
+    }
+
+    /// The place a pointer value loaded from `at` points to. Does not load or read the
+    /// pointee: a raw pointer value that is an integer yields a provenance-free place (address
+    /// only), so `&raw const *(0usize as *const u8)` succeeds; reads, writes, non-zero
+    /// projections and safe references then check provenance, liveness and bounds.
     pub(crate) fn deref(&mut self, at: Pointer, pointee: PTy) -> R<'a, Pl> {
-        let ptr = match self.mem_read(at, PTR)? {
-            Scalar::Ptr(p) => p,
-            Scalar::Int(_) => return Err(Refusal::IntAsPointer.into()),
-        };
+        let word = self.mem_read(at, PTR)?;
         let meta = if self.is_unsized(pointee)? { Some(self.mem_read(at.at(PTR), PTR)?) } else { None };
+        let ptr = match word {
+            Scalar::Ptr(p) => p,
+            Scalar::Int(n) => {
+                let addr = u64::try_from(n).map_err(|_| Stop::from(Refusal::IntAsPointer))?;
+                Pointer { alloc: AllocId(NO_ALLOC), offset: addr }
+            }
+        };
         Ok(Pl { ptr, meta, ty: pointee, variant: 0 })
     }
 
@@ -1492,6 +1655,13 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 let len = u64::try_from(raw).map_err(|_| malformed("a slice length past u64"))?;
                 Ok((e, len))
             }
+            PNode::Str => {
+                let m = pl.meta.ok_or(Stop::from(malformed("a str place with no length")))?;
+                let raw = self.uint(m)?;
+                let len = u64::try_from(raw).map_err(|_| malformed("a str length past u64"))?;
+                let byte = self.ground.intern(PNode::Uint(blaze_typeck::UintTy::U8)).map_err(|_| malformed("a byte type the ground table cannot hold"))?;
+                Ok((byte, len))
+            }
             _ => Err(malformed("an index of a place that is no array or slice").into()),
         }
     }
@@ -1504,7 +1674,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         }
         let stride = self.size(e)?;
         let byte_off = i.checked_mul(stride).ok_or(Stop::from(Refusal::OutOfBounds { offset: u64::MAX, size: 0, len }))?;
-        Ok(Pl { ptr: pl.ptr.at(byte_off), meta: None, ty: e, variant: 0 })
+        self.place_offset(pl, byte_off, None, e, 0)
     }
 
     fn len_of(&mut self, pl: Pl) -> R<'a, u64> {
@@ -1753,7 +1923,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
             return Ok(slot.id);
         }
         if is_mut {
-            let id = self.mem.allocate(0, 0, false, Origin::Static(item))?;
+            let id = self.mem.allocate_unloaded(Origin::Static(item), true)?;
             self.statics.push((item, StaticSlot { id, pending: None, mut_static: true }));
             return Ok(id);
         }
@@ -1763,15 +1933,13 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         match value_record(self.world, record_key, item, List::EMPTY) {
             Ok(rec) => {
                 self.read_add(record_key.0);
-                let first = rec.data.allocs.first().ok_or(Stop::from(malformed("a record with no allocation")))?;
-                let len = u64::try_from(first.bytes.len()).map_err(|_| malformed("static record length overflow"))?;
-                let id = self.mem.allocate(len, first.align, false, Origin::Static(item))?;
+                let id = self.mem.allocate_unloaded(Origin::Static(item), false)?;
                 self.statics.push((item, StaticSlot { id, pending: None, mut_static: false }));
                 self.decode_record_into(rec, Some(id))?;
                 Ok(id)
             }
             Err(need) => {
-                let id = self.mem.allocate(0, 0, false, Origin::Static(item))?;
+                let id = self.mem.allocate_unloaded(Origin::Static(item), false)?;
                 self.statics.push((item, StaticSlot { id, pending: Some(need), mut_static: false }));
                 Ok(id)
             }
@@ -1802,6 +1970,10 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
             let mut ids: Vec<AllocId, Alloc<'a>> = Vec::with_capacity_in(cur.data.allocs.len(), self.alloc);
             for (i, a) in cur.data.allocs.iter().enumerate() {
                 if i == 0 {
+                    if !self.mem.get(root_id)?.is_loaded() {
+                        let len = u64::try_from(a.bytes.len()).map_err(|_| malformed("record allocation length overflow"))?;
+                        self.mem.resize_unloaded(root_id, len, a.align)?;
+                    }
                     ids.push(root_id);
                 } else {
                     let len = u64::try_from(a.bytes.len()).map_err(|_| malformed("record allocation length overflow"))?;
@@ -1823,7 +1995,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                             if let Some(&(_, slot)) = self.statics.iter().find(|&&(k, _)| k == s) {
                                 slot.id
                             } else if self.world.is_mut_static(s) {
-                                let sid = self.mem.allocate(0, 0, false, Origin::Static(s))?;
+                                let sid = self.mem.allocate_unloaded(Origin::Static(s), true)?;
                                 self.statics.push((s, StaticSlot { id: sid, pending: None, mut_static: true }));
                                 sid
                             } else {
@@ -1833,15 +2005,14 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                                 match value_record(self.world, record_key, s, List::EMPTY) {
                                     Ok(srec) => {
                                         self.read_add(record_key.0);
-                                        let sfirst = srec.data.allocs.first().ok_or(Stop::from(malformed("a static record with no allocation")))?;
-                                        let slen = u64::try_from(sfirst.bytes.len()).map_err(|_| malformed("static record length overflow"))?;
-                                        let sid = self.mem.allocate(slen, sfirst.align, false, Origin::Static(s))?;
+                                        srec.data.allocs.first().ok_or(Stop::from(malformed("a static record with no allocation")))?;
+                                        let sid = self.mem.allocate_unloaded(Origin::Static(s), false)?;
                                         self.statics.push((s, StaticSlot { id: sid, pending: None, mut_static: false }));
                                         work.push((sid, srec));
                                         sid
                                     }
                                     Err(need) => {
-                                        let sid = self.mem.allocate(0, 0, false, Origin::Static(s))?;
+                                        let sid = self.mem.allocate_unloaded(Origin::Static(s), false)?;
                                         self.statics.push((s, StaticSlot { id: sid, pending: Some(need), mut_static: false }));
                                         sid
                                     }
@@ -1869,6 +2040,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         let rec = value_record(self.world, record_key, key, args).map_err(Stop::Need)?;
         self.read_add(record_key.0);
         let id = self.decode_record_into(rec, None)?;
+        self.decoded.push(id);
         self.consts.push((key, args, id));
         Ok(id)
     }
@@ -1964,17 +2136,45 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
 
     // ---- Values ----
 
+    /// A reference (`!raw`) or raw pointer (`raw`) to `place`, written at `d`. A constant's
+    /// value used as a place is a fresh temporary at each use: borrowing it copies its decoded
+    /// record into a temporary of its own. A provenance-free place (dereferencing an integer
+    /// raw pointer) may be borrowed raw, giving the integer address and metadata; a safe
+    /// reference to it, or a use of it as a place read/written, is `IntAsPointer`.
+    fn write_ref(&mut self, d: Pl, place: Place, raw: bool) -> R<'a, ()> {
+        let mut p = self.place(place)?;
+        if p.ptr.alloc.0 == NO_ALLOC {
+            if !raw {
+                return Err(Refusal::IntAsPointer.into());
+            }
+            self.mem_write(d.ptr, PTR, Scalar::Int(u128::from(p.ptr.offset)))?;
+            if let Some(m) = p.meta {
+                self.mem_write(d.ptr.at(PTR), PTR, m)?;
+            }
+            return Ok(());
+        }
+        if !raw && !self.mem.get(p.ptr.alloc)?.is_live() {
+            return Err(Refusal::Dangling.into());
+        }
+        if self.decoded.iter().any(|&a| a == p.ptr.alloc) {
+            let len = self.alloc_len(p.ptr.alloc)?;
+            let align = self.effective_align_log2(p.ptr.alloc)?;
+            let copy = self.mem.allocate(len, align, true, Origin::Data)?;
+            self.mem_copy(Pointer { alloc: p.ptr.alloc, offset: 0 }, Pointer { alloc: copy, offset: 0 }, len)?;
+            p.ptr.alloc = copy;
+        }
+        self.mem_write(d.ptr, PTR, Scalar::Ptr(p.ptr))?;
+        if let Some(m) = p.meta {
+            self.mem_write(d.ptr.at(PTR), PTR, m)?;
+        }
+        Ok(())
+    }
+
     fn value(&mut self, d: Pl, v: Value) -> R<'a, ()> {
         match v {
             Value::Use(op) => self.operand_into(op, d.ptr),
-            Value::Borrow { place, .. } | Value::RawAddr { place, .. } => {
-                let p = self.place(place)?;
-                self.mem_write(d.ptr, PTR, Scalar::Ptr(p.ptr))?;
-                if let Some(m) = p.meta {
-                    self.mem_write(d.ptr.at(PTR), PTR, m)?;
-                }
-                Ok(())
-            }
+            Value::Borrow { place, .. } => self.write_ref(d, place, false),
+            Value::RawAddr { place, .. } => self.write_ref(d, place, true),
             Value::Binary { op, lhs, rhs } => {
                 let (s, _) = self.binary(op, lhs, rhs, false)?;
                 let size = self.size(d.ty)?;
@@ -2635,6 +2835,64 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
     /// `lhs op rhs`: the result and whether it overflowed. A wrapping operator's result is
     /// the wrapped value; `checked` makes a shift past the width an overflow, not a refusal.
     pub(crate) fn binary(&mut self, op: BinOp, lhs: Operand, rhs: Operand, checked: bool) -> R<'a, (Scalar, bool)> {
+        // Pattern equality on a wide pointer (`&CStr` literal patterns): same length, then the
+        // same bytes (the old machine's `same`). Other operators on references are pointer
+        // comparisons or trait calls, never this path.
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let ty = self.operand_ty(lhs)?;
+            let wide = match self.node(ty)? {
+                PNode::Ref(_, t) | PNode::Ptr(_, t) => self.is_unsized(t)?,
+                _ => false,
+            };
+            if wide {
+                let a = self.operand(lhs)?;
+                let b = match self.operand(rhs) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.release(a);
+                        return Err(e);
+                    }
+                };
+                let res = (|| -> R<'a, bool> {
+                    let read_pair = |m: &mut Self, o: Opnd| -> R<'a, (Scalar, Scalar)> {
+                        match o.src {
+                            Src::At(p) => Ok((m.mem_read(p, PTR)?, m.mem_read(p.at(PTR), PTR)?)),
+                            Src::Temp(id) => {
+                                let p = Pointer { alloc: id, offset: 0 };
+                                Ok((m.mem_read(p, PTR)?, m.mem_read(p.at(PTR), PTR)?))
+                            }
+                            Src::Imm(_) => Err(malformed("a wide pointer operand with no address").into()),
+                        }
+                    };
+                    let (fa, ma) = read_pair(self, a)?;
+                    let (fb, mb) = read_pair(self, b)?;
+                    let n = u64::try_from(self.uint(ma)?).map_err(|_| malformed("a wide pointer's length past u64"))?;
+                    let m = u64::try_from(self.uint(mb)?).map_err(|_| malformed("a wide pointer's length past u64"))?;
+                    if n != m {
+                        return Ok(false);
+                    }
+                    let pa = match fa {
+                        Scalar::Ptr(p) => p,
+                        Scalar::Int(_) => return Err(Refusal::IntAsPointer.into()),
+                    };
+                    let pb = match fb {
+                        Scalar::Ptr(p) => p,
+                        Scalar::Int(_) => return Err(Refusal::IntAsPointer.into()),
+                    };
+                    if n == 0 {
+                        return Ok(true);
+                    }
+                    self.ensure_loaded(pa.alloc)?;
+                    self.ensure_loaded(pb.alloc)?;
+                    let left = self.mem_read_bytes(pa, n)?;
+                    let right = self.mem_read_bytes(pb, n)?;
+                    Ok(left == right)
+                })();
+                self.release(a);
+                self.release(b);
+                return Ok((Scalar::Int(u128::from(res?)), false));
+            }
+        }
         let a = self.operand(lhs)?;
         let b = match self.operand(rhs) {
             Ok(b) => b,
@@ -2669,14 +2927,15 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 });
                 Ok((Scalar::Ptr(p.at(n64.wrapping_mul(size))), false))
             }
-            (Scalar::Ptr(p), Scalar::Ptr(q)) => {
-                // Two pointers compare only within one allocation in a constant.
-                if p.alloc != q.alloc {
-                    return Err(Refusal::PointerCompare.into());
+            // A comparison operator on pointers is refused in a constant (the Reference allows
+            // them only on integers, floats, bool and char); `ptr_guaranteed_cmp` is the
+            // intrinsic that answers the questions a constant can prove.
+            (Scalar::Ptr(_), Scalar::Ptr(_)) | (Scalar::Int(_), Scalar::Ptr(_)) | (Scalar::Ptr(_), Scalar::Int(_)) => {
+                if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+                    Err(Refusal::PointerCompare.into())
+                } else {
+                    Err(Refusal::PointerAsInt.into())
                 }
-                let o = p.offset.cmp(&q.offset);
-                let holds = holds(op, Some(o)).ok_or(Stop::from(Refusal::PointerAsInt))?;
-                Ok((Scalar::Int(u128::from(holds)), false))
             }
             _ => Err(Refusal::PointerAsInt.into()),
         }

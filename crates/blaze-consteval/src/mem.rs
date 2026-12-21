@@ -77,8 +77,18 @@ pub struct Allocation {
 }
 
 impl Allocation {
-    pub(crate) fn len(&self) -> u64 {
+    pub fn len(&self) -> u64 {
         self.len
+    }
+
+    /// Whether the allocation is live (not ended).
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
+    /// Whether its bytes have been read from a static's record.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
     }
 }
 
@@ -579,8 +589,19 @@ impl<A: Allocator + Clone> Memory<A> {
         Ok(())
     }
 
-    /// Gives a not yet loaded static's allocation (of no bytes) a region of its record's size.
-    pub(crate) fn resize_unloaded(&mut self, id: AllocId, size: u64) -> Result<(), Refusal<'static>> {
+    /// Allocates a static's placeholder: no bytes, not loaded, with `mut_static` set; its
+    /// record resizes and fills it when first read (`resize_unloaded`, `fill`).
+    pub fn allocate_unloaded(&mut self, origin: Origin, mut_static: bool) -> Result<AllocId, Refusal<'static>> {
+        let id = self.allocate(0, 0, false, origin)?;
+        let a = &mut self.allocs[id.0 as usize];
+        a.loaded = false;
+        a.mut_static = mut_static;
+        Ok(id)
+    }
+
+    /// Gives a not yet loaded static's allocation (of no bytes) a region of its record's size
+    /// and alignment.
+    pub fn resize_unloaded(&mut self, id: AllocId, size: u64, align_log2: u8) -> Result<(), Refusal<'static>> {
         let live = self.live_bytes.saturating_add(size);
         if live > self.limit {
             return Err(Refusal::MemoryLimit { limit: self.limit });
@@ -598,6 +619,7 @@ impl<A: Allocator + Clone> Memory<A> {
         let a = &mut self.allocs[id.0 as usize];
         a.start = start;
         a.len = size;
+        a.align_log2 = align_log2;
         Ok(())
     }
 }

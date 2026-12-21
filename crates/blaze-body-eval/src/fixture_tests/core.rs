@@ -5,26 +5,16 @@
 
 use std::string::String;
 use std::vec::Vec as StdVec;
+use blaze_consteval::arith::{mask, sext};
+use crate::fixture_eval::FixtureEval as _;
 
-use blaze_sim::{Broke, Config, Tape, control};
 use blaze_typeck::{ItemKey, PNode, PortableTys};
 
-use crate::fixture::{World, int_of};
-use crate::machine::{Codes, Plant, discriminant_with_plant, int_binop, mask, sext, value_of_planted};
-use crate::record::DataTarget;
-use crate::{ConstError, Intrinsic, Layouts, Limits, Op, PanicPart, Refusal, eval_discriminant};
+use blaze_consteval::fixture::{World, int_of};
+use blaze_consteval::DataTarget;
+use blaze_consteval::{ConstError, Intrinsic, Layouts, Limits, Op, PanicPart, Refusal, eval_discriminant};
 
-mod byte_intrinsics;
-mod closure_fn_ptr;
-mod dst_tail;
-mod fn_fact;
-mod needs_drop;
-mod read_via_copy;
-mod records_unions;
-mod transmute_unchecked;
-mod type_id;
-mod ub_checks;
-mod wide_floats;
+
 
 /// A world with the intrinsics and the panic entry core's code reaches.
 fn world() -> World {
@@ -318,7 +308,7 @@ fn c_string_literals_end_in_one_nul() {
         assert_eq!(len, want.len() as u64, "{name}: the metadata counts the NUL");
     }
     let e = w.eval("N").expect_err("an interior NUL");
-    assert_eq!(e.refusal, Refusal::Literal(crate::LitError::InteriorNul { at: 3 }));
+    assert_eq!(e.refusal, Refusal::Literal(blaze_consteval::LitError::InteriorNul { at: 3 }));
     let at = e.at.expect("the literal's range");
     assert_eq!(at.range.end - at.range.start, "c\"a\\0b\"".len() as u32, "{at:?}");
 }
@@ -544,12 +534,12 @@ fn discriminants() {
     w.build();
     // The explicit discriminants' records first: the seam returns `Need` until they exist.
     let alloc = blaze_own::testing::heap().alloc();
-    assert!(matches!(eval_discriminant(&w, e, 0, alloc).map(|a| crate::fact_or_need(a)), Ok(Err(Some(_)))), "an explicit discriminant not evaluated yet is a need");
+    assert!(matches!(eval_discriminant(&w, e, 0, alloc).map(|a| blaze_consteval::fact_or_need(a)), Ok(Err(Some(_)))), "an explicit discriminant not evaluated yet is a need");
     w.eval("E_A_DISC").expect("A");
     w.eval("E_C_DISC").expect("C");
     w.eval("Over_A_DISC").expect("Over A");
     let d = |w: &World, adt, v| match eval_discriminant(w, adt, v, alloc) {
-        Ok(a) => match crate::fact_or_need(a) { Ok(d) => Ok(d), Err(Some(n)) => panic!("need {n:?}"), Err(None) => panic!("no answer") },
+        Ok(a) => match blaze_consteval::fact_or_need(a) { Ok(d) => Ok(d), Err(Some(n)) => panic!("need {n:?}"), Err(None) => panic!("no answer") },
         Err(e) => Err(std::format!("{:?}", e.refusal)),
     };
     assert_eq!([d(&w, e, 0), d(&w, e, 1), d(&w, e, 2), d(&w, e, 3)], [Ok(-2), Ok(-1), Ok(10), Ok(11)]);
@@ -887,210 +877,12 @@ fn records_are_deterministic() {
     assert_eq!(a.2, 2, "R's body and A's record (A's body is A's record's read, not R's): {a:?}");
 }
 
-// ---- The property and the controls ----
-
-/// One drawn integer case: a type, an operator and two operands as written.
-struct Case {
-    ty: &'static str,
-    bits: u32,
-    signed: bool,
-    op: &'static str,
-    a: u128,
-    b: u128,
-}
-
-const OPS: [&str; 10] = ["+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^"];
-
-fn draw(tape: &Tape) -> Case {
-    let &(ty, bits, signed) = tape.pick(&INTS, "type").expect("types");
-    let op = *tape.pick(&OPS, "op").expect("ops");
-    let operand = |label| {
-        let v = match tape.below(4, label) {
-            0 => tape.below(8, label) as u128,
-            1 => mask(u128::MAX, bits) - tape.below(4, label) as u128,
-            2 => mask((1u128 << (bits - 1)).wrapping_add(tape.below(3, label) as u128).wrapping_sub(1), bits),
-            _ => mask(u128::from(tape.next_u64(label)) | u128::from(tape.next_u64(label)) << 64, bits),
-        };
-        if op == "<<" || op == ">>" { v % u128::from(bits + 2) } else { v }
-    };
-    Case { ty, bits, signed, op, a: operand("a"), b: operand("b") }
-}
-
-fn written(v: u128, bits: u32, signed: bool) -> String {
-    if signed && sext(v, bits) < 0 {
-        // The minimum has no positive literal of its type: written as `-MAX - 1`.
-        let m = sext(v, bits);
-        if m == if bits >= 128 { i128::MIN } else { -(1i128 << (bits - 1)) } { std::format!("({} - 1)", m + 1) } else { std::format!("({m})") }
-    } else {
-        std::format!("{v}")
-    }
-}
-
-/// The direct computation: the host's checked arithmetic on the type.
-fn direct(c: &Case) -> Option<u128> {
-    macro_rules! host {
-        ($t:ty) => {{
-            let (a, b) = (c.a as $t, c.b as $t);
-            let r: Option<$t> = match c.op {
-                "+" => a.checked_add(b),
-                "-" => a.checked_sub(b),
-                "*" => a.checked_mul(b),
-                "/" => a.checked_div(b),
-                "%" => a.checked_rem(b),
-                "<<" => a.checked_shl(c.b as u32).filter(|_| c.b < u128::from(c.bits)),
-                ">>" => a.checked_shr(c.b as u32).filter(|_| c.b < u128::from(c.bits)),
-                "&" => Some(a & b),
-                "|" => Some(a | b),
-                _ => Some(a ^ b),
-            };
-            r.map(|r| mask(r as u128, c.bits))
-        }};
-    }
-    match c.ty {
-        "i8" => host!(i8),
-        "i16" => host!(i16),
-        "i32" => host!(i32),
-        "i64" | "isize" => host!(i64),
-        "i128" => host!(i128),
-        "u8" => host!(u8),
-        "u16" => host!(u16),
-        "u32" => host!(u32),
-        "u64" | "usize" => host!(u64),
-        _ => host!(u128),
-    }
-}
-
-fn case_text(c: &Case) -> String {
-    let rhs_ty = if c.op == "<<" || c.op == ">>" { "u32" } else { c.ty };
-    let b = if rhs_ty == "u32" { std::format!("{}", c.b) } else { written(c.b, c.bits, c.signed) };
-    std::format!("{{ let a: {} = {}; let b: {rhs_ty} = {b}; a {} b }}", c.ty, written(c.a, c.bits, c.signed), c.op)
-}
-
-fn eval_case(c: &Case, plant: Plant) -> Result<u128, String> {
-    let mut w = world();
-    let k = w.konst("C", c.ty, &case_text(c));
-    w.build();
-    let alloc = blaze_own::testing::heap().alloc();
-    let mut ground = PortableTys::new_in(alloc);
-    let mut layout = Layouts::new_in(alloc);
-    let mut codes = Codes::new_in(alloc);
-    match value_of_planted(&w, &mut layout, &mut codes, k, &mut ground, plant, alloc) {
-        Ok(a) => match crate::fact_or_need(a) { Ok(r) => Ok(int_of(&r)), Err(Some(n)) => Err(std::format!("need {n:?}")), Err(None) => Err(std::string::String::from("no answer")) },
-        Err(ConstError { refusal, .. }) => Err(std::format!("{refusal:?}")),
-    }
-}
-
-fn arithmetic_oracle(tape: &Tape, plant: Plant) -> Result<(), Broke> {
-    let c = draw(tape);
-    let got = eval_case(&c, plant);
-    let want = direct(&c);
-    tape.note(format_args!("{} = {got:?}, direct {want:?}", case_text(&c)));
-    match (got, want) {
-        (Ok(g), Some(w)) if g == w => Ok(()),
-        (Err(_), None) => Ok(()),
-        (Ok(g), None) => Err(Broke::Oracle(std::format!("an overflow answered {g:#x} where the language makes it an error: {}", case_text(&c)))),
-        (got, want) => Err(Broke::Oracle(std::format!("the evaluator differs from direct computation: {got:?} against {want:?}: {}", case_text(&c)))),
-    }
-}
-
-/// The property: every drawn integer expression evaluates to what the host's checked
-/// arithmetic computes, and is refused exactly where the host's is `None`.
-#[test]
-fn evaluator_equals_direct_computation() {
-    blaze_sim::check(Config::cases(300), |tape: &Tape| arithmetic_oracle(tape, Plant::None));
-}
-
-/// Control: arithmetic that wraps where it must error is caught by the property's oracle.
-#[test]
-fn control_overflow_that_wraps_is_caught() {
-    control(Config::cases(300), Plant::None, Plant::WrapOnOverflow, "where the language makes it an error", arithmetic_oracle);
-}
-
-/// Control: comparing pointers of two allocations by their offsets, instead of refusing, is
-/// caught (the Reference, "Constant evaluation": pointer comparison is not a constant
-/// operation; rustc refuses it).
-#[test]
-fn control_pointer_comparison_answered_is_caught() {
-    control(Config::cases(40), Plant::None, Plant::ComparePointers, "pointer comparison answered", |tape, plant| {
-        let mut w = world();
-        let n = tape.below(3, "statics") as usize + 2;
-        for i in 0..n {
-            w.konst(&std::format!("K{i}"), "u8", &std::format!("{i}"));
-        }
-        let (i, j) = (tape.below(n as u64, "i"), tape.below(n as u64, "j"));
-        let op = *tape.pick(&["==", "!=", "<"], "op").expect("op");
-        let k = w.konst("C", "bool", &std::format!("(&K{i} as *const u8) {op} (&K{j} as *const u8)"));
-        w.build();
-        let alloc = blaze_own::testing::heap().alloc();
-        let mut ground = PortableTys::new_in(alloc);
-        let mut layout = Layouts::new_in(alloc);
-        let mut codes = Codes::new_in(alloc);
-        // The two constants' records first.
-        for i in 0..n {
-            w.eval(&std::format!("K{i}")).map_err(|e| Broke::Harness(std::format!("{e}")))?;
-        }
-        match value_of_planted(&w, &mut layout, &mut codes, k, &mut ground, plant, alloc) {
-            Err(ConstError { refusal: Refusal::PointerCompare, .. }) => Ok(()),
-            Ok(a) => match crate::fact_or_need(a) { Ok(r) => Err(Broke::Oracle(std::format!("pointer comparison answered {}", int_of(&r)))), Err(n) => Err(Broke::Harness(std::format!("need {n:?}"))) },
-            Err(e) => Err(Broke::Harness(std::format!("{e:?}"))),
-        }
-    });
-}
-
-/// Control: a discriminant taken from the wrong variant is caught by comparing every
-/// variant's discriminant with the rule worked by hand.
-#[test]
-fn control_discriminant_of_the_wrong_variant_is_caught() {
-    control(Config::cases(60), Plant::None, Plant::DiscriminantOffByOne, "wrong discriminant", |tape, plant| {
-        let mut w = world();
-        let n = tape.below(5, "variants") as usize + 1;
-        let mut model = StdVec::new();
-        let mut texts: StdVec<(String, Option<String>)> = StdVec::new();
-        let mut next: i128 = 0;
-        for v in 0..n {
-            let explicit = tape.coin("explicit").then(|| tape.below(41, "value") as i128 - 20);
-            let d = explicit.unwrap_or(next);
-            model.push(d);
-            next = d + 1;
-            texts.push((std::format!("V{v}"), explicit.map(|e| std::format!("{e}"))));
-        }
-        let shaped: StdVec<(&str, &[&str], Option<&str>)> = texts.iter().map(|(n, d)| (n.as_str(), &[] as &[&str], d.as_deref())).collect();
-        let e = w.enum_("E", Some("i32"), &shaped);
-        w.build();
-        for (v, (_, d)) in texts.iter().enumerate() {
-            if d.is_some() {
-                w.eval(&std::format!("E_V{v}_DISC")).map_err(|e| Broke::Harness(std::format!("{e}")))?;
-            }
-        }
-        for (v, &want) in model.iter().enumerate() {
-            match discriminant_with_plant(&w, e, v as u32, plant, blaze_own::testing::heap().alloc()) {
-                Ok(a) => match crate::fact_or_need(a) {
-                    Ok(got) if got == want => {}
-                    Ok(got) => return Err(Broke::Oracle(std::format!("wrong discriminant for variant {v}: {got}, the rule gives {want}"))),
-                    Err(n) => return Err(Broke::Harness(std::format!("need {n:?}"))),
-                },
-                Err(e) => return Err(Broke::Harness(std::format!("{e:?}"))),
-            }
-        }
-        Ok(())
-    });
-}
-
-/// `int_binop` itself refuses what the language refuses, without the pipeline: the oracle's
-/// own unit, for a failure that names the operator.
-#[test]
-fn int_binop_names_the_operator() {
-    let r = int_binop(blaze_typeck::BinOp::Add, 255, 1, 8, false, (8, false), Plant::None);
-    assert_eq!(r, Err(Refusal::Overflow { op: Op::Add }));
-    let _: ItemKey = ItemKey(0);
-}
-
 /// Overlapping `Memory::copy` (`to > from && to < from + size`) must preserve the exact `init`
 /// bitmask and relocations without clobbering source bits before reading them, and recycled
 /// regions after `kill` must still report `Uninit` on unwritten bytes (zero-memset safety).
 #[test]
 fn overlapping_memory_copy_preserves_init_and_relocs() {
-    use crate::mem::{Memory, Origin, Pointer, Scalar};
+    use blaze_consteval::mem::{Memory, Origin, Pointer, Scalar};
     let alloc = blaze_own::testing::heap().alloc();
     let mut mem = Memory::new_in(4096, alloc);
 
@@ -1395,268 +1187,6 @@ fn raw_borrows_of_statics_in_static_initializers() {
     assert_eq!(w.eval("WRITE_SM_RAW").expect_err("WRITE_SM_RAW").refusal, Refusal::MutableStatic { item: sm_key });
 }
 
-/// Trait-object unsizing coercions in `blaze-consteval`:
-/// - `&S -> &dyn Tr` (non-ZST concrete struct)
-/// - `&Unit -> &dyn Tr` (ZST concrete struct)
-/// - `*const S -> *const dyn Tr` and `*mut S -> *mut dyn Tr`
-/// - `static CALLSITE: S; static META: Meta = Meta { callsite: &CALLSITE };` (exact `tracing` shape)
-/// - `&*x` reborrow preserving vtable metadata + `&dyn Sub -> &dyn Super` upcast
-/// - `&Wrap<S> -> &Wrap<dyn Tr>` pointee struct-tail unsizing
-#[test]
-fn dyn_trait_unsizing_coercions_produce_vtable_relocs() {
-    use blaze_ids::ContentId;
-    use blaze_own::Alloc;
-    use blaze_typeck::fixture::{Bb, Fx};
-    use blaze_typeck::{
-        Adt, Checked, Expr, Fetch, InferCtx, IntSuffix, LangItem, List, Mutbl, Needs, Outcome, Range, UintTy, UnOp, check,
-    };
-
-    use crate::layout::{LayoutFacts, Missing, ReprAttrs, ValidRange};
-    use crate::machine::{Codes, value_of};
-    use crate::record::{ConstRecord, RecordKey};
-    use crate::{ConstWorld, FnKind, Lits, Typed};
-
-    let alloc = blaze_own::testing::heap().alloc();
-    let mut fx = Fx::new();
-    let sized = fx.tr("Sized", 0, StdVec::new(), &[]);
-    fx.lang(LangItem::Sized, sized);
-    let unsize = fx.tr("Unsize", 1, StdVec::new(), &[]);
-    fx.lang(LangItem::Unsize, unsize);
-    let coerce = fx.tr("CoerceUnsized", 1, StdVec::new(), &[]);
-    fx.lang(LangItem::CoerceUnsized, coerce);
-    let p0 = fx.param(0);
-    let p1 = fx.param(1);
-    let ref_t = fx.r(Mutbl::Not, p0);
-    let ref_u = fx.r(Mutbl::Not, p1);
-    let ptr_c_t = fx.ty(PNode::Ptr(Mutbl::Not, p0));
-    let ptr_c_u = fx.ty(PNode::Ptr(Mutbl::Not, p1));
-    let ptr_m_t = fx.ty(PNode::Ptr(Mutbl::Mut, p0));
-    let ptr_m_u = fx.ty(PNode::Ptr(Mutbl::Mut, p1));
-    let unsize_bound = fx.bound(unsize, &[p0, p1]);
-    let imp_ref = fx.imp("coerce_ref", 2, ref_t, Some((coerce, &[ref_u])), &[], StdVec::from([unsize_bound]));
-    fx.unsized_param(imp_ref, 0);
-    fx.unsized_param(imp_ref, 1);
-    let imp_cptr = fx.imp("coerce_cptr", 2, ptr_c_t, Some((coerce, &[ptr_c_u])), &[], StdVec::from([unsize_bound]));
-    fx.unsized_param(imp_cptr, 0);
-    fx.unsized_param(imp_cptr, 1);
-    let imp_mptr = fx.imp("coerce_mptr", 2, ptr_m_t, Some((coerce, &[ptr_m_u])), &[], StdVec::from([unsize_bound]));
-    fx.unsized_param(imp_mptr, 0);
-    fx.unsized_param(imp_mptr, 1);
-
-    let super_tr = fx.tr("Super", 0, StdVec::new(), &[]);
-    let super_bound = fx.bound(super_tr, &[p0]);
-    let sub_tr = fx.tr("Sub", 0, StdVec::from([super_bound]), &[]);
-    let u32_ = fx.u32();
-    let s_adt = fx.tuple_strukt("S", 0, &[u32_]);
-    let s_ty = fx.adt(s_adt, &[]);
-    let unit_adt = fx.tuple_strukt("Unit", 0, &[]);
-    let unit_ty = fx.adt(unit_adt, &[]);
-    let wrap_adt = fx.tuple_strukt("Wrap", 1, &[u32_, p0]);
-    fx.imp("s_sized", 0, s_ty, Some((sized, &[])), &[], StdVec::new());
-    fx.imp("unit_sized", 0, unit_ty, Some((sized, &[])), &[], StdVec::new());
-    fx.imp("s_super", 0, s_ty, Some((super_tr, &[])), &[], StdVec::new());
-    fx.imp("s_sub", 0, s_ty, Some((sub_tr, &[])), &[], StdVec::new());
-    fx.imp("unit_super", 0, unit_ty, Some((super_tr, &[])), &[], StdVec::new());
-    let wrap_s = fx.adt(wrap_adt, &[s_ty]);
-    fx.imp("wrap_s_sized", 0, wrap_s, Some((sized, &[])), &[], StdVec::new());
-
-    let ex_super = fx.ty(PNode::ExTrait(super_tr, List::EMPTY));
-    let ex_super_list = fx.list(&[ex_super]);
-    let dyn_super = fx.ty(PNode::Dynamic(ex_super_list));
-
-    let ref_dyn_super = fx.r(Mutbl::Not, dyn_super);
-    let ptr_c_dyn_super = fx.ty(PNode::Ptr(Mutbl::Not, dyn_super));
-    let ptr_m_dyn_super = fx.ty(PNode::Ptr(Mutbl::Mut, dyn_super));
-    let wrap_dyn_super = fx.adt(wrap_adt, &[dyn_super]);
-    let ref_wrap_dyn = fx.r(Mutbl::Not, wrap_dyn_super);
-    let meta_adt = fx.tuple_strukt("Meta", 0, &[u32_, ref_dyn_super]);
-    let meta_ty = fx.adt(meta_adt, &[]);
-    fx.imp("meta_sized", 0, meta_ty, Some((sized, &[])), &[], StdVec::new());
-
-    fx.finish();
-    let s_ctor = fx.adt_of(s_adt).expect("S adt").variants[0].key;
-    let wrap_ctor = fx.adt_of(wrap_adt).expect("Wrap adt").variants[0].key;
-    let meta_ctor = fx.adt_of(meta_adt).expect("Meta adt").variants[0].key;
-    fx.use_path("S", blaze_typeck::Def::Fn(s_ctor));
-    fx.use_path("Unit", blaze_typeck::Def::Ctor { adt: unit_adt, variant: 0, kind: blaze_typeck::CtorKind::Unit });
-    fx.use_path("Wrap", blaze_typeck::Def::Fn(wrap_ctor));
-    fx.use_path("Meta", blaze_typeck::Def::Fn(meta_ctor));
-    let ctors = [(s_ctor, s_adt), (wrap_ctor, wrap_adt), (meta_ctor, meta_adt)];
-    let callsite_item = fx.konst("_callsite_static", s_ty);
-    fx.use_path("CALLSITE", blaze_typeck::Def::Static(callsite_item, Mutbl::Not));
-    let callsite_mut_item = fx.konst("_callsite_mut_static", s_ty);
-    fx.use_path("CALLSITE_MUT", blaze_typeck::Def::Static(callsite_mut_item, Mutbl::Mut));
-    let c_non_zst = fx.konst("C_NON_ZST", ref_dyn_super);
-    let c_unit = fx.konst("C_UNIT", ref_dyn_super);
-    let c_raw_c = fx.konst("C_RAW_C", ptr_c_dyn_super);
-    let c_raw_m = fx.konst("C_RAW_M", ptr_m_dyn_super);
-    let c_meta = fx.konst("META", meta_ty);
-    let c_upcast = fx.konst("C_UPCAST", ref_dyn_super);
-    let c_tail = fx.konst("C_TAIL", ref_wrap_dyn);
-    fx.finish();
-
-    struct DynWorld<'b> {
-        fx: &'b Fx,
-        item: ItemKey,
-        typed: Typed<'b>,
-        ctors: &'b [(ItemKey, ItemKey)],
-        statics: &'b [ItemKey],
-        is_root_static: bool,
-    }
-    impl LayoutFacts for DynWorld<'_> {
-        fn adt(&self, key: ItemKey) -> Option<Adt<'_>> { self.fx.adt_of(key) }
-        fn repr(&self, _: ItemKey) -> Result<ReprAttrs, Missing> { Ok(ReprAttrs::RUST) }
-        fn discriminant(&self, _: ItemKey, _: u32) -> Result<Option<i128>, Missing> { Ok(None) }
-        fn valid_range(&self, _: ItemKey) -> Result<ValidRange, Missing> { Ok(ValidRange::default()) }
-    }
-    impl ConstWorld for DynWorld<'_> {
-        fn body(&self, item: ItemKey) -> Result<blaze_query::Answer<Typed<'_>, crate::Need>, blaze_typeck::Missing> {
-            Ok(match (item == self.item).then_some(self.typed) { Some(t) => blaze_query::Answer::have(t), None => blaze_query::Answer::absent() })
-        }
-        fn fn_kind(&self, item: ItemKey) -> FnKind {
-            if let Some(&(_, adt)) = self.ctors.iter().find(|&&(ctor, _)| ctor == item) {
-                FnKind::Ctor { adt, variant: 0 }
-            } else {
-                FnKind::NotConst
-            }
-        }
-        fn code_id(&self, item: ItemKey) -> ContentId { ContentId::of("dyn-test", &item.0.to_le_bytes()) }
-        fn is_static(&self, item: ItemKey) -> blaze_query::Answer<(), crate::Need> {
-            if self.statics.contains(&item) || (self.is_root_static && item == self.item) { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
-        }
-        fn record(&self, _: RecordKey) -> Result<blaze_query::Answer<&ConstRecord<Alloc<'_>>, crate::Need>, blaze_typeck::Missing> { Err(blaze_typeck::Missing) }
-        fn explicit_discriminant(&self, _: ItemKey, _: u32) -> blaze_query::Answer<ItemKey, crate::Need> { blaze_query::Answer::absent() }
-    }
-
-    let eval_case = |owner: ItemKey, bb: &Bb, root: blaze_typeck::ExprId, lit_text: &str, lit_exprs: (&[blaze_typeck::ExprId], &[Range]), is_root_static: bool, ground: &mut PortableTys<'static>| -> ConstRecord<Alloc<'static>> {
-        let bv = bb.view(owner, root);
-        let mut cx = InferCtx::new_in(alloc);
-        let checked: Checked<'static> = match check(&bv, &fx, &mut cx, &Needs::new_in(alloc), alloc) {
-            Ok(Outcome::Done(c)) => {
-                assert!(c.diags.is_empty(), "check diags for {owner:?}: {:?}", c.diags);
-                c
-            }
-            Ok(Outcome::Need(n)) => panic!("check missed {:?}", n.questions),
-            Err(e) => panic!("check error: {e:?}"),
-        };
-        let lits = Lits { text: lit_text, exprs: lit_exprs, pats: (&[], &[]) };
-        let typed = Typed::new(bv, &checked, lit_text, lits, ContentId::of("dyn-body", &owner.0.to_le_bytes()));
-        let statics = [callsite_item, callsite_mut_item];
-        let world = DynWorld { fx: &fx, item: owner, typed, ctors: &ctors, statics: &statics, is_root_static };
-        let mut layouts = Layouts::new_in(alloc);
-        let mut codes = Codes::new_in(alloc);
-        match value_of(&world, &mut layouts, &mut codes, owner, List::EMPTY, ground, Limits::DEFAULT, alloc) {
-            Ok(a) => match crate::fact_or_need(a) { Ok(rec) => rec, Err(n) => panic!("eval {owner:?} failed: need {n:?}") },
-            Err(e) => panic!("eval {owner:?} failed: {e:?}"),
-        }
-    };
-
-    let mut ground = PortableTys::new_in(alloc);
-    let u32_suf = Some(IntSuffix::Uint(UintTy::U32));
-
-    // 1. Non-ZST `&S(42) -> &dyn Super`
-    let mut bb = Bb::new();
-    let v42 = bb.int(u32_suf);
-    let s_fn = bb.path(&["S"]);
-    let s_val = bb.call(s_fn, &[v42]);
-    let root = bb.borrow(Mutbl::Not, s_val);
-    let rec = eval_case(c_non_zst, &bb, root, "42u32", (&[v42], &[Range { start: 0, end: 5 }]), false, &mut ground);
-    assert_eq!(rec.data.allocs.len(), 2);
-    assert_eq!(rec.data.allocs[0].bytes.len(), 16);
-    assert_eq!(rec.data.allocs[0].relocs.len(), 2);
-    assert_eq!(rec.data.allocs[0].relocs[0].offset, 0);
-    assert_eq!(rec.data.allocs[0].relocs[0].target, DataTarget::Local(1));
-    assert_eq!(rec.data.allocs[0].relocs[1].offset, 8);
-    let DataTarget::Vtable(vk) = rec.data.allocs[0].relocs[1].target else { panic!("expected Vtable reloc") };
-    assert_eq!(rec.data.allocs[1].bytes.as_slice(), &42u32.to_le_bytes());
-    let cv = rec.vtable_named(vk).expect("vtable named in ConstRecord::vtables");
-    assert_eq!(cv.vtable.principal, super_tr);
-    assert_eq!(ground.view().node(cv.vtable.concrete), Ok(PNode::Adt(s_adt, List::EMPTY)));
-
-    // 2. ZST `&Unit -> &dyn Super`
-    let mut bb = Bb::new();
-    let u_val = bb.path(&["Unit"]);
-    let root = bb.borrow(Mutbl::Not, u_val);
-    let rec = eval_case(c_unit, &bb, root, "", (&[], &[]), false, &mut ground);
-    assert_eq!(rec.data.allocs.len(), 2);
-    assert_eq!(rec.data.allocs[0].bytes.len(), 16);
-    assert!(rec.data.allocs[1].bytes.is_empty(), "ZST concrete allocation has 0 bytes");
-    let DataTarget::Vtable(vk_u) = rec.data.allocs[0].relocs[1].target else { panic!("expected Vtable reloc") };
-    let cv_u = rec.vtable_named(vk_u).expect("ZST vtable named");
-    assert_eq!(cv_u.vtable.principal, super_tr);
-    assert_eq!(ground.view().node(cv_u.vtable.concrete), Ok(PNode::Adt(unit_adt, List::EMPTY)));
-
-    // 3. Raw `*const S -> *const dyn Super` and `*mut S -> *mut dyn Super`
-    let mut bb = Bb::new();
-    let cs_path = bb.path(&["CALLSITE"]);
-    let raw_c = bb.borrow(Mutbl::Not, cs_path);
-    bb.exprs[raw_c.0 as usize] = Expr::RawRef { mutbl: Mutbl::Not, operand: cs_path };
-    let rec = eval_case(c_raw_c, &bb, raw_c, "", (&[], &[]), false, &mut ground);
-    assert_eq!(rec.data.allocs[0].relocs.len(), 2);
-    assert_eq!(rec.data.allocs[0].relocs[0].target, DataTarget::Static(callsite_item));
-    assert!(matches!(rec.data.allocs[0].relocs[1].target, DataTarget::Vtable(k) if k == vk));
-
-    let mut bb = Bb::new();
-    let csm_path = bb.path(&["CALLSITE_MUT"]);
-    let raw_m = bb.borrow(Mutbl::Mut, csm_path);
-    bb.exprs[raw_m.0 as usize] = Expr::RawRef { mutbl: Mutbl::Mut, operand: csm_path };
-    let rec = eval_case(c_raw_m, &bb, raw_m, "", (&[], &[]), false, &mut ground);
-    assert_eq!(rec.data.allocs[0].relocs.len(), 2);
-    assert_eq!(rec.data.allocs[0].relocs[0].target, DataTarget::Static(callsite_mut_item));
-    assert!(matches!(rec.data.allocs[0].relocs[1].target, DataTarget::Vtable(k) if k == vk));
-
-    // 4. Exact `tracing` static META shape: `static META: Meta = Meta(5, &CALLSITE)`
-    let mut bb = Bb::new();
-    let tag5 = bb.int(u32_suf);
-    let cs_path = bb.path(&["CALLSITE"]);
-    let cs_ref = bb.borrow(Mutbl::Not, cs_path);
-    let m_fn = bb.path(&["Meta"]);
-    let meta_val = bb.call(m_fn, &[tag5, cs_ref]);
-    let rec = eval_case(c_meta, &bb, meta_val, "5u32", (&[tag5], &[Range { start: 0, end: 4 }]), true, &mut ground);
-    assert_eq!(rec.data.allocs.len(), 1, "META points to static CALLSITE and vtable, no local allocs");
-    assert_eq!(rec.data.allocs[0].relocs.len(), 2);
-    assert!(rec.data.allocs[0].relocs.iter().any(|r| r.target == DataTarget::Static(callsite_item)));
-    assert!(rec.data.allocs[0].relocs.iter().any(|r| r.target == DataTarget::Vtable(vk)));
-
-    // 5. Reborrow `&*sub` + upcast `&dyn Sub -> &dyn Super`
-    let mut bb = Bb::new();
-    let v9 = bb.int(u32_suf);
-    let s_fn = bb.path(&["S"]);
-    let s_val = bb.call(s_fn, &[v9]);
-    let s_ref = bb.borrow(Mutbl::Not, s_val);
-    let p_sub = bb.bind("sub");
-    let sub_ty_in_bb = {
-        let ex = bb.ty(PNode::ExTrait(sub_tr, List::EMPTY));
-        let exl = bb.t.intern_list(&[ex]).expect("list");
-        let d = bb.ty(PNode::Dynamic(exl));
-        bb.ty(PNode::Ref(Mutbl::Not, d))
-    };
-    let s1 = bb.let_(p_sub, Some(sub_ty_in_bb), s_ref);
-    let sub_local = bb.local(p_sub);
-    let derefed = bb.borrow(Mutbl::Not, sub_local);
-    bb.exprs[derefed.0 as usize] = Expr::Unary { op: UnOp::Deref, operand: sub_local };
-    let reborrowed = bb.borrow(Mutbl::Not, derefed);
-    let blk = bb.block(&[s1], Some(reborrowed));
-    let rec = eval_case(c_upcast, &bb, blk, "9u32", (&[v9], &[Range { start: 0, end: 4 }]), false, &mut ground);
-    assert_eq!(rec.data.allocs[0].relocs.len(), 2);
-    let DataTarget::Vtable(vk_up) = rec.data.allocs[0].relocs[1].target else { panic!("expected upcast Vtable reloc") };
-    assert_eq!(vk_up, vk, "upcast `&dyn Sub -> &dyn Super` produces `(S, Super)`'s vtable");
-
-    // 6. Pointee struct-tail unsizing: `&Wrap<S> -> &Wrap<dyn Super>`
-    let mut bb = Bb::new();
-    let tag3 = bb.int(u32_suf);
-    let v11 = bb.int(u32_suf);
-    let s_fn = bb.path(&["S"]);
-    let s_val = bb.call(s_fn, &[v11]);
-    let w_fn = bb.path(&["Wrap"]);
-    let w_val = bb.call(w_fn, &[tag3, s_val]);
-    let w_ref = bb.borrow(Mutbl::Not, w_val);
-    let rec = eval_case(c_tail, &bb, w_ref, "3u3211u32", (&[tag3, v11], &[Range { start: 0, end: 4 }, Range { start: 4, end: 9 }]), false, &mut ground);
-    assert_eq!(rec.data.allocs[0].relocs.len(), 2);
-    let DataTarget::Vtable(vk_tail) = rec.data.allocs[0].relocs[1].target else { panic!("expected tail Vtable reloc") };
-    assert_eq!(vk_tail, vk, "struct-tail unsizing `&Wrap<S> -> &Wrap<dyn Super>` carries `(S, Super)`'s vtable");
-}
-
 /// `offset_of!` through an enum variant (`offset_of_enum`): tuple variants, nested struct-in-enum
 /// and enum-in-struct paths, tagged `#[repr(u8)]` layout, niche-encoded layout (`NonNull`-like
 /// non-zero field), and a single-present-variant enum with an absent 1-ZST uninhabited variant.
@@ -1775,7 +1305,7 @@ fn overloaded_deref_and_deref_mut_in_constants() {
 
     // Next verify `FnTraitMethod::Pending { trait_ }` returns `Refusal::Missing { item: trait_ }`
     // and recompiles cleanly once loaded.
-    w.deref = crate::FnTraitMethod::Pending { trait_: deref_tr };
+    w.set_deref(Mutbl::Not, blaze_consteval::FnTraitMethod::Pending { trait_: deref_tr });
     let e = w.eval("AUTODEREF").expect_err("pending deref_method must return Missing");
     assert!(matches!(e.refusal, Refusal::Missing { item, .. } if item == deref_tr), "expected Missing(Deref), got {:?}", e.refusal);
 

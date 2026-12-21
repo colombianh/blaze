@@ -10,10 +10,11 @@
 //! Control: with the arms taken out of machine.rs `intrinsic` (each falls to `other =>
 //! unsupported(..)`), every constant here is refused as `Unsupported { what: "<name>" }`.
 
+use super::FixtureEval as _;
 use blaze_typeck::{Mutbl, PNode, UintTy};
 
 use super::{eval_int, refusal, world};
-use crate::Intrinsic;
+use blaze_consteval::Intrinsic;
 
 /// Truncation, sign extension by `S` and zero extension, as `as` does them.
 /// Prints `test tests::byte_intrinsics::blaze_int_cast_is_as ... ok`.

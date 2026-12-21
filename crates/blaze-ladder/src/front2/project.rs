@@ -2170,6 +2170,8 @@ pub(super) fn lower_effect_ir_root<'n, 'a, S: NamesSource<'n>>(
         fn_trait_methods,
         closure_kinds: &closure_kinds,
         pointer_bits: 64,
+        param_tys: r.store.fns.get(&body.owner).map_or(&[][..], |head| head.inputs.as_slice()),
+        param_ty_table: r.store.tys.view(),
     };
     let keep = super::tables::task::KeepFacts { flow: &read_by, values };
     let body_tys = body.tys.view(&r.store.tys).map_err(EffectLowerError::TypeTable)?;

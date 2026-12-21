@@ -289,10 +289,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
             Intrinsic::NeedsDrop => {
                 let t = t0.ok_or(Stop::from(malformed("`needs_drop` with no type")))?;
                 let d = need_dest(d)?;
-                let needs = match self.world.drop_glue(t, &mut *self.ground, self.alloc)? {
-                    DropGlue::Nothing => 0u128,
-                    DropGlue::Call { .. } => 1u128,
-                };
+                let needs = u128::from(blaze_consteval::drop_ask::needs_drop(self.world, t, &mut *self.ground, self.alloc)?);
                 self.put(d, needs)
             }
             Intrinsic::TypeName => {
@@ -576,7 +573,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 let (base, variant, field) = self.lookup_type_id_field(frt)?;
                 self.field_ty(base, variant, field)?;
                 let d = need_dest(d)?;
-                self.intrinsic_blaze_field_name(base, u128::from(variant), u128::from(field), d)
+                self.intrinsic_field_name_str(base, variant, field, d)
             }
             Intrinsic::TypeIdVariantName => {
                 let tid = self.read_type_id_op(one()?)?;
@@ -603,7 +600,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                     }));
                 }
                 let d = need_dest(d)?;
-                self.intrinsic_blaze_variant_name(ty, u128::from(variant), d)
+                self.intrinsic_variant_name_str(key, variant, d)
             }
             Intrinsic::TypeIdFunctionPtr => {
                 let tid = self.read_type_id_op(one()?)?;
@@ -1095,6 +1092,62 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         };
         self.mem_write(d.ptr, PTR, Scalar::Ptr(Pointer { alloc: id, offset: 0 }))?;
         self.mem_write(d.ptr.at(PTR), PTR, Scalar::Int(u128::from(len)))
+    }
+
+    fn write_static_str(&mut self, text: &str, d: Pl) -> R<'a, ()> {
+        let len = u64::try_from(text.len()).map_err(|_| malformed("a name's length overflow"))?;
+        let id = self.mem.allocate(len, 0, false, Origin::Data)?;
+        if len > 0 {
+            self.mem.fill(id, text.as_bytes(), &[])?;
+        }
+        self.mem_write(d.ptr, PTR, Scalar::Ptr(Pointer { alloc: id, offset: 0 }))?;
+        self.mem_write(d.ptr.at(PTR), PTR, Scalar::Int(u128::from(len)))
+    }
+
+    fn intrinsic_field_name_str(&mut self, base: PTy, variant: u32, field: u32, d: Pl) -> R<'a, ()> {
+        let mut text = String::new_in(self.alloc);
+        match self.node(base)? {
+            PNode::Tuple(_) => push_decimal_u32(&mut text, field),
+            PNode::Adt(key, _) => {
+                let adt = self
+                    .world
+                    .adt(key)
+                    .ok_or(Stop::from(Refusal::Missing { what: "ADT definition", item: key }))?;
+                let v = adt.variants.get(variant as usize).ok_or(Stop::from(malformed("a variant past its ADT")))?;
+                if v.ctor == CtorKind::Tuple {
+                    push_decimal_u32(&mut text, field);
+                } else {
+                    let names = self.world.type_names().ok_or(Stop::from(unsupported(
+                        "`field_representing_type_name` in a world that names no items (`ConstWorld::type_names`)",
+                    )))?;
+                    if !names.field_name(key, variant, field, &mut |s| text.push_str(s)) {
+                        return Err(Refusal::Missing {
+                            what: "the name of a field `field_representing_type_name` gives",
+                            item: key,
+                        }
+                        .into());
+                    }
+                }
+            }
+            PNode::Record(..) => return Err(unsupported("`field_representing_type_name` of a structural record's field").into()),
+            _ => return Err(malformed("a field name of a type with no fields").into()),
+        }
+        self.write_static_str(&text, d)
+    }
+
+    fn intrinsic_variant_name_str(&mut self, key: ItemKey, variant: u32, d: Pl) -> R<'a, ()> {
+        let names = self.world.type_names().ok_or(Stop::from(unsupported(
+            "`type_id_variant_name` in a world that names no items (`ConstWorld::type_names`)",
+        )))?;
+        let mut text = String::new_in(self.alloc);
+        if !names.variant_name(key, variant, &mut |s| text.push_str(s)) {
+            return Err(Refusal::Missing {
+                what: "the name of a variant `type_id_variant_name` gives",
+                item: key,
+            }
+            .into());
+        }
+        self.write_static_str(&text, d)
     }
 
     fn intrinsic_blaze_variant_name(&mut self, t: PTy, raw_idx: u128, d: Pl) -> R<'a, ()> {
@@ -1647,7 +1700,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         match self.type_ids.iter().find(|&&(k, _)| k == bits).map(|&(_, v)| v) {
             Some(TypeIdTarget::Ty(ty)) => Ok(ty),
             Some(TypeIdTarget::Field { .. }) => Err(malformed("expected a type's `TypeId`, found a `FieldRepresentingType`").into()),
-            None => Err(unsupported("a `TypeId` neither made in this evaluation nor named by a record it read (bits made from no type: a transmuted integer)").into()),
+            None => Err(unsupported("a `TypeId` neither made in this constant evaluation nor named by a record it read (bits made from no type: a transmuted integer)").into()),
         }
     }
 
@@ -1655,7 +1708,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         match self.type_ids.iter().find(|&&(k, _)| k == bits).map(|&(_, v)| v) {
             Some(TypeIdTarget::Field { base, variant, field }) => Ok((base, variant, field)),
             Some(TypeIdTarget::Ty(_)) => Err(malformed("expected a `FieldRepresentingType` `TypeId`, found a type").into()),
-            None => Err(unsupported("a `FieldRepresentingType` `TypeId` neither made in this evaluation nor named by a record it read").into()),
+            None => Err(unsupported("a `FieldRepresentingType` `TypeId` neither made in this constant evaluation nor named by a record it read").into()),
         }
     }
 

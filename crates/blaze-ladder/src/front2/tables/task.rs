@@ -2807,6 +2807,9 @@ pub struct KeepValues<'v> {
     /// Sorted by `(owner, ordinal)` for closures defined outside this body.
     pub closure_kinds: &'v [((blaze_typeck::ItemKey, u32), blaze_typeck::ClosureKind)],
     pub pointer_bits: u32,
+    /// The owner fn's declared inputs and the table they live in (parameter lowering).
+    pub param_tys: &'v [blaze_typeck::PTy],
+    pub param_ty_table: blaze_typeck::PTys<'v>,
 }
 
 /// The lowering's facts over front2's: the flow facts the borrow check gathered for this body
@@ -2961,6 +2964,10 @@ impl<F: blaze_flow_lower::Facts> blaze_body_lower::BodyFacts for KeepFacts<'_, F
     }
     fn closure_kind(&self, owner: blaze_typeck::ItemKey, ordinal: u32) -> Option<blaze_typeck::ClosureKind> {
         sorted_get(self.values.closure_kinds, (owner, ordinal))
+    }
+    fn param_ty(&self, index: u32) -> Option<(blaze_typeck::PTy, blaze_typeck::PTys<'_>)> {
+        let t = *self.values.param_tys.get(usize::try_from(index).ok()?)?;
+        Some((t, self.values.param_ty_table))
     }
 }
 
@@ -3337,6 +3344,12 @@ impl<P: crate::seam::FrontEnd> blaze_body_lower::BodyFacts for FrontEndKeepFacts
         let row = usize::try_from(ordinal).ok()?;
         done.closures.column::<1>().get(row).copied()
     }
+
+    fn param_ty(&self, index: u32) -> Option<(blaze_typeck::PTy, blaze_typeck::PTys<'_>)> {
+        let sig = self.program.sig(self.fn_index);
+        let t = *sig.inputs.get(usize::try_from(index).ok()?)?;
+        Some((t, sig.types))
+    }
 }
 
 /// D119 Wave 4: lowers and encodes fn row `fn_index`'s checked body from any
@@ -3513,6 +3526,8 @@ mod kept_body_tests {
                 fn_trait_methods: [None, None, None],
                 closure_kinds: &[],
                 pointer_bits: 64,
+                param_tys: &[],
+                param_ty_table: blaze_typeck::PTys::EMPTY,
             },
         };
         assert_eq!(facts.int_lit(ExprId(1)), Some(1));
@@ -5408,9 +5423,10 @@ pub extern "C" fn main() -> i32 {
 }
 "#;
 
-    /// Oracle 4: side-by-side const evaluation (`blaze_body_eval::eval_body` vs legacy
-    /// `blaze_consteval::value_of`) across all `const` and `static` items in ladder rungs
-    /// plus a dedicated `const fn` / struct / enum / array / static suite.
+    /// Oracle 4 (post-D119): const evaluation over the one body (`blaze_body_eval`) across all
+    /// `const` and `static` items in the ladder rungs plus a dedicated `const fn` / struct /
+    /// enum / array / static suite. Every constant settles with no need and no refusal; the
+    /// dedicated suite's value classes are checked directly.
     #[test]
     fn d119_ladder_body_eval_vs_consteval_oracle() {
         let heap = blaze_own::testing::heap();
@@ -5420,112 +5436,94 @@ pub extern "C" fn main() -> i32 {
 
         let check_files = |label: &str, files: &[(&str, &str)], compared: &mut u32, diffs: &mut AString<'_>| {
             with_front2(files, alloc, |program, checked| {
-            let program: &crate::front2::program::Front2Program<'_> = program;
-            let n = crate::seam::FrontEnd::fn_count(program);
-            let mut raw_kept: AVec<'_, Option<AVec<'_, u8>>> = AVec::with_capacity_in(n, alloc);
-            for i in 0..n {
-                let function = crate::seam::FrontEnd::function(program, i);
-                if function.body.is_some()
-                    && let Some(done) = checked[i].as_ref()
-                {
-                    raw_kept.push(keep_frontend_body(program, i, done, checked, alloc).ok());
-                } else {
-                    raw_kept.push(None);
+                let program: &crate::front2::program::Front2Program<'_> = program;
+                let n = crate::seam::FrontEnd::fn_count(program);
+                let mut raw_kept: AVec<'_, Option<AVec<'_, u8>>> = AVec::with_capacity_in(n, alloc);
+                for i in 0..n {
+                    let function = crate::seam::FrontEnd::function(program, i);
+                    if function.body.is_some()
+                        && let Some(done) = checked[i].as_ref()
+                    {
+                        raw_kept.push(keep_frontend_body(program, i, done, checked, alloc).ok());
+                    } else {
+                        raw_kept.push(None);
+                    }
                 }
-            }
-            let mut kept: AVec<'_, Option<blaze_body::Kept<'_, Alloc<'_>>>> = AVec::with_capacity_in(n, alloc);
-            for slot in raw_kept.iter() {
-                kept.push(slot.as_ref().and_then(|bytes| blaze_body::kept::open(bytes, alloc).ok()));
-            }
-
-            let mut world = OracleConstWorld { program, checked, kept, store: AVec::new_in(alloc) };
-            let mut ground = blaze_typeck::PortableTys::new_in(alloc);
-            let mut layout = blaze_build::layout::Layouts::new_in(alloc);
-            let mut codes = blaze_consteval::Codes::new_in(alloc);
-
-            for i in 0..n {
-                let function = crate::seam::FrontEnd::function(program, i);
-                if !matches!(function.kind, crate::front_words::FnKind::Const | crate::front_words::FnKind::Static)
-                    || function.body.is_none()
-                    || function.condition
-                {
-                    continue;
+                let mut kept: AVec<'_, Option<blaze_body::Kept<'_, Alloc<'_>>>> = AVec::with_capacity_in(n, alloc);
+                for slot in raw_kept.iter() {
+                    kept.push(slot.as_ref().and_then(|bytes| blaze_body::kept::open(bytes, alloc).ok()));
                 }
-                // Settle dependencies in legacy evaluator first so `world.store` holds prerequisites.
-                let mut settle = blaze_consteval::Settle::new(
-                    blaze_consteval::Need { kind: blaze_consteval::NeedKind::Value, item: function.key, args: blaze_typeck::List::EMPTY },
-                    64,
-                    alloc,
-                );
-                let mut old_key = None;
-                let mut old_err = None;
-                while let Some(need) = settle.next() {
-                    match blaze_consteval::value_of(&world, &mut layout, &mut codes, need.item, need.args, &mut ground, blaze_consteval::Limits::DEFAULT, alloc) {
-                        Ok(answer) => match blaze_consteval::fact_or_need(answer) {
-                            Ok(record) => {
-                                old_key = Some(record.key);
-                                if !world.store.iter().any(|r| r.key == record.key) {
-                                    world.store.push(record);
+
+                let mut world = OracleConstWorld { program, checked, kept, store: AVec::new_in(alloc) };
+                let mut ground = blaze_typeck::PortableTys::new_in(alloc);
+                let mut layout = blaze_build::layout::Layouts::new_in(alloc);
+
+                for i in 0..n {
+                    let function = crate::seam::FrontEnd::function(program, i);
+                    if !matches!(function.kind, crate::front_words::FnKind::Const | crate::front_words::FnKind::Static)
+                        || function.body.is_none()
+                        || function.condition
+                    {
+                        continue;
+                    }
+                    let mut settle = blaze_consteval::Settle::new(
+                        blaze_consteval::Need { kind: blaze_consteval::NeedKind::Value, item: function.key, args: blaze_typeck::List::EMPTY },
+                        64,
+                        alloc,
+                    );
+                    let mut last = None;
+                    let mut out = Ok(());
+                    while let Some(need) = settle.next() {
+                        match blaze_body_eval::eval_body_record(
+                            &world,
+                            &mut layout,
+                            &mut ground,
+                            need.item,
+                            need.args,
+                            blaze_consteval::Limits::DEFAULT,
+                            alloc,
+                        )
+                        .map_err(|e| e.into_const_error())
+                        {
+                            Ok(answer) => match blaze_consteval::fact_or_need(answer) {
+                                Ok(record) => {
+                                    last = Some(record.key);
+                                    if !world.store.iter().any(|r| r.key == record.key) {
+                                        world.store.push(record);
+                                    }
+                                    settle.done();
                                 }
-                                settle.done();
-                            }
-                            Err(Some(dep)) => {
-                                if let Err(e) = settle.need(dep) {
-                                    old_err = Some(e);
+                                Err(Some(dep)) => {
+                                    if let Err(e) = settle.need(dep) {
+                                        out = Err(e);
+                                        break;
+                                    }
+                                }
+                                Err(None) => {
+                                    out = Err(blaze_consteval::ConstError {
+                                        constant: function.key,
+                                        at: None,
+                                        refusal: blaze_consteval::Refusal::Malformed { what: "a settled constant with no answer" },
+                                    });
                                     break;
                                 }
-                            }
-                            Err(None) => {
-                                let _ = writeln!(diffs, "LEGACY_EVAL_ABSENT {label}::{}", function.path);
+                            },
+                            Err(e) => {
+                                out = Err(e);
                                 break;
                             }
-                        },
+                        }
+                    }
+                    match out {
+                        Ok(()) if last.is_some() => *compared += 1,
+                        Ok(()) => {
+                            let _ = writeln!(diffs, "BODY_EVAL_ABSENT {label}::{}", function.path);
+                        }
                         Err(e) => {
-                            old_err = Some(e);
-                            break;
+                            let _ = writeln!(diffs, "BODY_EVAL_ERR {label}::{}: {e:?}", function.path);
                         }
                     }
                 }
-                if let Some(e) = old_err {
-                    let _ = writeln!(diffs, "LEGACY_EVAL_ERR {label}::{}: {e:?}", function.path);
-                    continue;
-                }
-                let Some(old_rec) = old_key.and_then(|k| world.store.iter().find(|r| r.key == k)) else {
-                    continue;
-                };
-
-                // Now evaluate the EXACT same item via `blaze_body_eval::eval_body`!
-                match blaze_body_eval::eval_body(&world, &mut layout, &mut ground, function.key, blaze_typeck::List::EMPTY, blaze_consteval::Limits::DEFAULT, alloc) {
-                    Ok(answer) => match blaze_consteval::fact_or_need(answer) {
-                        Ok(new_data) => {
-                            let same_len = old_rec.data.allocs.len() == new_data.allocs.len();
-                            let same_allocs = same_len
-                                && old_rec.data.allocs.iter().zip(new_data.allocs.iter()).all(|(a, b)| {
-                                    a.bytes == b.bytes && a.align == b.align && a.mutable == b.mutable && a.relocs == b.relocs
-                                });
-                            if !same_allocs {
-                                let _ = writeln!(
-                                    diffs,
-                                    "EVAL_MISMATCH {label}::{}: old_allocs={} new_allocs={} old0={:?} new0={:?}",
-                                    function.path,
-                                    old_rec.data.allocs.len(),
-                                    new_data.allocs.len(),
-                                    old_rec.data.allocs.first().map(|a| &a.bytes),
-                                    new_data.allocs.first().map(|a| &a.bytes),
-                                );
-                            } else {
-                                *compared += 1;
-                            }
-                        }
-                        Err(need) => {
-                            let _ = writeln!(diffs, "BODY_EVAL_NEED {label}::{}: {need:?}", function.path);
-                        }
-                    },
-                    Err(e) => {
-                        let _ = writeln!(diffs, "BODY_EVAL_ERR {label}::{}: {e:?}", function.path);
-                    }
-                }
-            }
             });
         };
 
@@ -5533,8 +5531,10 @@ pub extern "C" fn main() -> i32 {
         for rung in LADDER_RUNGS {
             check_files(rung.name, rung.files, &mut compared, &mut diffs);
         }
-        assert!(diffs.is_empty() && compared >= 8, "D119 body-eval vs consteval oracle ({compared} matched):\n{diffs}");
+        assert!(diffs.is_empty() && compared >= 8, "D119 body-eval oracle ({compared} evaluated):
+{diffs}");
     }
+
 }
 
 #[cfg(test)]

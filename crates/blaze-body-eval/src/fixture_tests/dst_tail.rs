@@ -5,8 +5,9 @@
 //! `&*(limbs as *const [Limb] as *const UintRef)` and read by `self.0.len()`, which p256's
 //! `FieldParams::PARAMS.modulus().as_ref().bits()` and k256's `FRAC_MODULUS_2` reach.
 
+use super::FixtureEval as _;
 use super::{eval_int, world};
-use crate::Intrinsic;
+use blaze_consteval::Intrinsic;
 
 /// `&r.tail` of a `&R` cast from a three-byte slice has length 3 and reads the slice's bytes;
 /// the sized field `head` of a sized struct beside it borrows as before. Without the field

@@ -1162,6 +1162,11 @@ impl Fx {
         self.ix.get(&k).and_then(|&i| self.fns.get(i)).filter(|f| f.key == k)
     }
 
+    /// A fn's declared input types, in [`Fx::t`]'s table.
+    pub fn fn_inputs(&self, k: ItemKey) -> Option<&[PTy]> {
+        self.fn_row(k).map(|f| f.inputs.as_slice())
+    }
+
     fn impl_row(&self, k: ItemKey) -> Option<&ImplRow> {
         self.ix.get(&k).and_then(|&i| self.impls.get(i)).filter(|r| r.key == k)
     }

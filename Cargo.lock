@@ -239,10 +239,13 @@ name = "blaze-body-eval"
 version = "0.0.0"
 dependencies = [
  "blaze-body",
+ "blaze-body-lower",
  "blaze-build",
  "blaze-consteval",
+ "blaze-flow-lower",
  "blaze-ids",
  "blaze-own",
+ "blaze-sim",
  "blaze-typeck",
 ]
 
@@ -759,20 +762,14 @@ dependencies = [
 name = "blaze-consteval"
 version = "0.0.0"
 dependencies = [
+ "blaze-body",
  "blaze-build",
  "blaze-consteval",
- "blaze-expand",
- "blaze-file-items",
  "blaze-hash",
- "blaze-id",
  "blaze-ids",
  "blaze-lower",
- "blaze-mem",
  "blaze-own",
  "blaze-query",
- "blaze-sim",
- "blaze-std",
- "blaze-surface",
  "blaze-typeck",
 ]
 

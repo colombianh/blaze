@@ -11,8 +11,9 @@
 //! compiled by the first root is the code the second root finds. PLANTED BUG this catches: a
 //! `Wait::of` that answers `None` for `FnFact` (kept as final) makes `M2` refuse again.
 
+use super::FixtureEval as _;
 use super::{eval_int, refusal, world};
-use crate::{Fact, FnKind, Refusal};
+use blaze_consteval::{Fact, FnKind, Refusal};
 
 /// Prints `test tests::fn_fact::a_missing_fact_is_a_pending_typed_refusal ... ok`.
 #[test]

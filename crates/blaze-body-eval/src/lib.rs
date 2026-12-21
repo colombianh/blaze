@@ -35,6 +35,10 @@ mod intrinsics;
 mod world;
 
 #[cfg(test)]
+mod fixture_eval;
+#[cfg(test)]
+mod fixture_tests;
+#[cfg(test)]
 mod tests;
 
 pub use bzcv::{

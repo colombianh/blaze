@@ -22,7 +22,7 @@ pub enum LitError {
 
 /// The magnitude of an integer literal: decimal, `0x`, `0o`, `0b`, `_` separators, an optional
 /// suffix; or a byte literal `b'x'` (a `u8`).
-pub(crate) fn int(text: &str) -> Result<u128, LitError> {
+pub fn int(text: &str) -> Result<u128, LitError> {
     if let Some(rest) = text.strip_prefix("b'") {
         let inner = rest.strip_suffix('\'').ok_or(LitError::NotThatKind)?;
         let (c, used) = unescape_one(inner.as_bytes(), true)?;
@@ -65,7 +65,7 @@ pub(crate) fn int(text: &str) -> Result<u128, LitError> {
 
 /// A float literal's value at `f32` (`wide == false`) or `f64`, rounded to nearest as the
 /// Reference requires (core's parser, which is exact).
-pub(crate) fn float(text: &str, wide: bool) -> Result<u64, LitError> {
+pub fn float(text: &str, wide: bool) -> Result<u64, LitError> {
     let mut buf = [0u8; 128];
     let mut n = 0;
     for &b in text.as_bytes() {
@@ -87,7 +87,7 @@ pub(crate) fn float(text: &str, wide: bool) -> Result<u64, LitError> {
 }
 
 /// A character literal's scalar value.
-pub(crate) fn char(text: &str) -> Result<u32, LitError> {
+pub fn char(text: &str) -> Result<u32, LitError> {
     let inner = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')).ok_or(LitError::NotThatKind)?;
     let (c, used) = unescape_one(inner.as_bytes(), false)?;
     if used != inner.len() {
@@ -99,7 +99,7 @@ pub(crate) fn char(text: &str) -> Result<u32, LitError> {
 /// The bytes of a C string literal (`c"..."`, `cr#"..."#`) and the NUL that ends them: the
 /// Reference, "Tokens", "C string and raw C string literals": `\xNN` is that byte (any of
 /// 0x01..=0xFF), `\u{..}` and every other character its UTF-8, and no NUL may be inside.
-pub(crate) fn c_bytes<'a>(text: &str, alloc: Alloc<'a>) -> Result<Vec<u8, Alloc<'a>>, LitError> {
+pub fn c_bytes<'a>(text: &str, alloc: Alloc<'a>) -> Result<Vec<u8, Alloc<'a>>, LitError> {
     let rest = text.strip_prefix('c').ok_or(LitError::NotThatKind)?;
     let mut out = Vec::new_in(alloc);
     if let Some(raw) = rest.strip_prefix('r') {
@@ -159,7 +159,7 @@ pub(crate) fn c_bytes<'a>(text: &str, alloc: Alloc<'a>) -> Result<Vec<u8, Alloc<
 
 /// The bytes of a string or byte string literal (`"..."`, `r#"..."#`, `b"..."`, `br"..."`):
 /// UTF-8 for a string.
-pub(crate) fn bytes<'a>(text: &str, alloc: Alloc<'a>) -> Result<Vec<u8, Alloc<'a>>, LitError> {
+pub fn bytes<'a>(text: &str, alloc: Alloc<'a>) -> Result<Vec<u8, Alloc<'a>>, LitError> {
     let mut out = Vec::new_in(alloc);
     let (byte, rest) = match text.strip_prefix('b') {
         Some(r) => (true, r),

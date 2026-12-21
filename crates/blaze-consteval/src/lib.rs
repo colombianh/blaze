@@ -32,22 +32,19 @@ extern crate std;
 
 /// The integer and float rules on bits, shared with blaze-body-eval (rule 30).
 pub mod arith;
-mod drop_ask;
+pub mod drop_ask;
 mod error;
 pub mod layout;
-mod lit;
-mod machine;
+pub mod lit;
 pub mod mem;
 mod need;
+mod query;
 mod record;
 mod soft;
 
 /// A world, bodies and a store written by hand, for the tests and `examples/cost.rs`.
 #[cfg(any(test, feature = "testing"))]
 pub mod fixture;
-#[cfg(test)]
-mod tests;
-
 use blaze_ids::ContentId;
 use blaze_own::Alloc;
 use blaze_typeck::{
@@ -58,8 +55,8 @@ pub use error::{At, ConstError, Op, PanicPart, Refusal};
 pub use layout::{IntRepr, Layout, LayoutCx, LayoutFacts, Layouts, Missing, ReprAttrs, TagWrite, ValidRange};
 pub use lit::LitError;
 pub use blaze_query::Answer;
-pub use machine::{Codes, eval_discriminant, eval_len, value_of};
 pub use need::{Need, NeedKind, Outcome, Settle, fact_or_none, fact_or_need};
+pub use query::{eval_discriminant, len_of};
 pub use record::{ConstFn, ConstRecord, ConstTypeId, ConstVtable, DataAlloc, DataRecord, DataReloc, DataTarget, RecordKey, TypeIdTarget, frt_hash};
 
 /// The written text of every literal of a body, read where the literal was written: the item's

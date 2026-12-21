@@ -9,13 +9,14 @@
 //! Control: with the `Intrinsic::ReadViaCopy` arm removed from `machine.rs::intrinsic`, every
 //! constant here is refused with `Unsupported { what: "read_via_copy" }`.
 
+use super::FixtureEval as _;
 use blaze_typeck::{Mutbl, PNode};
 
 use super::{eval_int, world};
-use crate::{Intrinsic, Refusal};
+use blaze_consteval::{Intrinsic, Refusal};
 
 /// The suite's world with `read_via_copy<T>(ptr: *const T) -> T` declared.
-fn world_read_via_copy() -> crate::fixture::World {
+fn world_read_via_copy() -> blaze_consteval::fixture::World {
     let mut w = world();
     let p0 = w.fx.param(0);
     let ptr = w.fx.ty(PNode::Ptr(Mutbl::Not, p0));

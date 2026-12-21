@@ -9,10 +9,11 @@
 //! "inhibits the compiler from automatically calling `T`'s destructor". An array of length 0
 //! holds no element to drop.
 
+use super::FixtureEval as _;
 use blaze_typeck::PNode;
 
 use super::{eval_int, world};
-use crate::Intrinsic;
+use blaze_consteval::Intrinsic;
 
 /// `u8` and `[D; 0]` need no drop; `D` (a `Drop` impl), `(u8, D)` and `W { d: D }` (a part
 /// that needs drop) and `[D; 2]` do; the `ManuallyDrop` ADT holding a `D` does not. Without

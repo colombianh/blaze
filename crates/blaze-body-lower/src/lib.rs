@@ -277,6 +277,13 @@ pub trait BodyFacts: Facts {
     fn closure_kind(&self, _owner: ItemKey, _ordinal: u32) -> Option<blaze_typeck::ClosureKind> {
         None
     }
+    /// The declared type of parameter `index` of the body's owner, in `types`'s table, when
+    /// known. `Checked::pat_ty` is the pattern's peeled type (a struct pattern under `&T`
+    /// records `T`), so a parameter local needs the unpeeled declared input type; `None`:
+    /// not known, and the pattern's type is used.
+    fn param_ty(&self, _index: u32) -> Option<(PTy, blaze_typeck::PTys<'_>)> {
+        None
+    }
     /// Library items needed to lower `.await` inside a coroutine body (`Future::poll`, `Poll`, `Pin`).
     fn async_items(&self) -> Option<AsyncBodyItems> {
         None
@@ -513,7 +520,11 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
         let params = self.body.params;
         let mut args: Vec<(PatId, Local, Place, PTy), A> = Vec::new_in(self.alloc);
         for (i, &p) in params.iter().enumerate() {
-            let raw_ty = self.pat_ty(p)?;
+            let pat_ty = self.pat_ty(p)?;
+            let raw_ty = match u32::try_from(i).ok().and_then(|i| self.facts.param_ty(i)) {
+                Some((ty, tys)) => self.import_ty(ty, tys, At::Pat(p)).unwrap_or(pat_ty),
+                None => pat_ty,
+            };
             let ty = self.canonical_ty(raw_ty, At::Pat(p))?;
             let mutbl = match self.pat(p)? {
                 Pat::Bind { ann, sub: None, .. } if ann.by_ref.is_none() && ann.mutable => Mutbl::Mut,
@@ -778,6 +789,84 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
             Ok(t) => Ok(t),
             Err(_) => self.refuse_at(Construct::Malformed, at),
         }
+    }
+
+    /// Copies type `t` of another portable table `src` into this body's type table (the
+    /// record's and its own overlay), translating its children.
+    pub(crate) fn import_ty(&mut self, t: PTy, src: blaze_typeck::PTys<'_>, at: At) -> Result<PTy, LowerError> {
+        self.import_ty_at(t, src, at, 0)
+    }
+
+    fn import_list_at(&mut self, l: List, src: blaze_typeck::PTys<'_>, at: At, depth: u32) -> Result<List, LowerError> {
+        let entries = src.list(l).map_err(|_| self.error_at(Construct::Malformed, at))?;
+        let mut out: Vec<PTy, A> = Vec::with_capacity_in(entries.len(), self.alloc);
+        for &e in entries {
+            out.push(self.import_ty_at(e, src, at, depth + 1)?);
+        }
+        self.b.intern_list(&out).map_err(|_| self.error_at(Construct::Malformed, at))
+    }
+
+    fn import_ty_at(&mut self, t: PTy, src: blaze_typeck::PTys<'_>, at: At, depth: u32) -> Result<PTy, LowerError> {
+        if depth > MOST_POSITIONS {
+            return self.refuse_at(Construct::Bound, at);
+        }
+        let node = *src.get(t).ok_or_else(|| self.error_at(Construct::Malformed, at))?;
+        let malformed = |l: &Self| l.error_at(Construct::Malformed, at);
+        let built = match node {
+            PNode::Bool
+            | PNode::Char
+            | PNode::Int(_)
+            | PNode::Uint(_)
+            | PNode::Float(_)
+            | PNode::Str
+            | PNode::Never
+            | PNode::Param(_)
+            | PNode::ConstParam(_)
+            | PNode::ExAuto(_)
+            | PNode::Foreign(_) => node,
+            PNode::ConstValue { ty, bits } => {
+                let ty = self.import_ty_at(ty, src, at, depth + 1)?;
+                PNode::ConstValue { ty, bits }
+            }
+            PNode::Ref(mu, a) => PNode::Ref(mu, self.import_ty_at(a, src, at, depth + 1)?),
+            PNode::OutRef(a) => PNode::OutRef(self.import_ty_at(a, src, at, depth + 1)?),
+            PNode::Ptr(mu, a) => PNode::Ptr(mu, self.import_ty_at(a, src, at, depth + 1)?),
+            PNode::Array(a, len) => {
+                let a = self.import_ty_at(a, src, at, depth + 1)?;
+                let len = self.import_ty_at(len, src, at, depth + 1)?;
+                PNode::Array(a, len)
+            }
+            PNode::Slice(a) => PNode::Slice(self.import_ty_at(a, src, at, depth + 1)?),
+            PNode::Pat(a, r) => {
+                let a = self.import_ty_at(a, src, at, depth + 1)?;
+                let r = self.import_list_at(r, src, at, depth + 1)?;
+                PNode::Pat(a, r)
+            }
+            PNode::Tuple(l) => PNode::Tuple(self.import_list_at(l, src, at, depth + 1)?),
+            PNode::Union(l) => PNode::Union(self.import_list_at(l, src, at, depth + 1)?),
+            PNode::Adt(k, l) => PNode::Adt(k, self.import_list_at(l, src, at, depth + 1)?),
+            PNode::FnDef(k, l) => PNode::FnDef(k, self.import_list_at(l, src, at, depth + 1)?),
+            PNode::FnPtr(l, h) => PNode::FnPtr(self.import_list_at(l, src, at, depth + 1)?, h),
+            PNode::Closure { owner, ordinal, args } => {
+                PNode::Closure { owner, ordinal, args: self.import_list_at(args, src, at, depth + 1)? }
+            }
+            PNode::Coroutine { owner, ordinal, args } => {
+                PNode::Coroutine { owner, ordinal, args: self.import_list_at(args, src, at, depth + 1)? }
+            }
+            PNode::Alias { trait_, name, args } => {
+                PNode::Alias { trait_, name, args: self.import_list_at(args, src, at, depth + 1)? }
+            }
+            PNode::Opaque(k, l) => PNode::Opaque(k, self.import_list_at(l, src, at, depth + 1)?),
+            PNode::Dynamic(l) => PNode::Dynamic(self.import_list_at(l, src, at, depth + 1)?),
+            PNode::ExTrait(k, l) => PNode::ExTrait(k, self.import_list_at(l, src, at, depth + 1)?),
+            PNode::ExProj { trait_, name, args, term } => {
+                let args = self.import_list_at(args, src, at, depth + 1)?;
+                let term = self.import_ty_at(term, src, at, depth + 1)?;
+                PNode::ExProj { trait_, name, args, term }
+            }
+            PNode::Record(..) | PNode::Infer | PNode::Error | PNode::Future(..) => return Err(malformed(self)),
+        };
+        self.find_ty(built, at)
     }
 
     /// The tuple type `(a, b)`: the record's or the body's own.

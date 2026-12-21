@@ -1,11 +1,12 @@
 //! A world for the tests and `examples/cost.rs`: items declared by hand into the checker's own
 //! test world (`blaze_typeck::fixture::Fx`), their bodies written as Rust text, lowered by
 //! blaze-lower, converted (`to_typeck`) and checked by blaze-typeck's `check`, exactly the
-//! pipeline the driver runs; then evaluated with a [`Settle`] loop over a store of records.
+//! pipeline the driver runs. Evaluation is over `blaze-body-eval` (D119): the fixture only
+//! constructs the checked worlds and bodies; body-eval's test harness lowers them to
+//! `blaze-body` and evaluates them.
 //!
 //! A constant is filed as a fn with no inputs whose output is its type (the checker types a
-//! `Def::Const` path by its item's `fn_sig` output). Layout is blaze-build's, one
-//! [`Layouts`](crate::Layouts) and ground table kept for every evaluation of the world.
+//! `Def::Const` path by its item's `fn_sig` output). Layout is blaze-build's.
 
 use blaze_ids::{ContentId, Hasher};
 use blaze_own::{CollectIn, format_in, vec_in};
@@ -21,9 +22,8 @@ use blaze_typeck::{
     Needs, PNode, PTy, PortableTys, UintTy, Variant, check, ExprId, PatId, Range,
 };
 
-use crate::machine::{Codes, Need, NeedKind, Settle, value_of};
 use crate::record::{ConstRecord, RecordKey};
-use crate::{ConstError, ConstWorld, FnKind, FnTraitMethod, IntRepr, Intrinsic, LayoutFacts, Layouts, Limits, ReprAttrs, Typed, ValidRange};
+use crate::{ConstWorld, FnKind, FnTraitMethod, IntRepr, Intrinsic, LayoutFacts, Layouts, Limits, ReprAttrs, Typed, ValidRange};
 use blaze_build::instance_key;
 use blaze_typeck::PTys;
 
@@ -350,6 +350,9 @@ pub struct World {
     kinds: Vec<(ItemKey, FnKind)>,
     texts: Vec<(ItemKey, String)>,
     bodies: Vec<Body>,
+    /// Lowered verified-body IR attached by body-eval's test harness (testing only).
+    irs: Vec<(ItemKey, blaze_body::Body<Alloc<'static>>)>,
+    ir_ready: bool,
     store: Vec<ConstRecord<Alloc<'static>>>,
     /// Lowered body records attached, not yet checked: key, record bytes, item text.
     lowered: Vec<(ItemKey, Vec<u8>, String)>,
@@ -365,8 +368,13 @@ pub struct World {
     pub(crate) deref_mut: FnTraitMethod,
     /// Trait-method resolution rows for [`ConstWorld::resolve`]: `(trait_fn, self_adt, impl_fn)`.
     resolves: Vec<(ItemKey, ItemKey, ItemKey)>,
-    /// The unit's ground table and layouts, kept between evaluations.
-    unit: Option<(PortableTys<'static>, Layouts<Alloc<'static>>, Codes<Alloc<'static>>)>,
+    /// Closure facts of every checked body (D119 body-eval layouts), with the table their
+    /// signature and environment handles live in.
+    closure_tys: PortableTys<'static>,
+    closures: Vec<(ItemKey, u32, Result<(blaze_build::FnTrait, PTy, PTy), blaze_build::BuildError>)>,
+    /// The body-eval unit's ground table and layouts, kept across evaluations (records' fn,
+    /// vtable and type-id handles are in its ground table).
+    unit: Option<(PortableTys<'static>, Layouts<Alloc<'static>>)>,
     /// The statics declared ([`ConstWorld::is_static`]).
     statics: Vec<ItemKey>,
     /// The ADTs standing for core's `UnsafeCell` ([`World::unsafe_cell_is`]).
@@ -440,6 +448,8 @@ impl World {
             kinds: Vec::new_in(heap()),
             texts: Vec::new_in(heap()),
             bodies: Vec::new_in(heap()),
+            irs: Vec::new_in(heap()),
+            ir_ready: false,
             store: Vec::new_in(heap()),
             lowered: Vec::new_in(heap()),
             anon: 0,
@@ -449,6 +459,8 @@ impl World {
             deref: FnTraitMethod::Absent,
             deref_mut: FnTraitMethod::Absent,
             resolves: Vec::new_in(heap()),
+            closure_tys: PortableTys::new_in(heap()),
+            closures: Vec::new_in(heap()),
             unit: None,
             statics: Vec::new_in(heap()),
             cells: Vec::new_in(heap()),
@@ -876,6 +888,16 @@ impl World {
         if let Some(d) = checked.diags.first() {
             return Err(Skip::Diag(d.code, d.at));
         }
+        let bv = body.view(tys.view());
+        let count = u32::try_from(checked.closures.len()).unwrap_or(u32::MAX);
+        let mut rows = Vec::new_in(heap());
+        let mut closure_tys = core::mem::replace(&mut self.closure_tys, PortableTys::new_in(heap()));
+        for ordinal in 0..count {
+            let facts = blaze_build::layout::closure_facts(&bv, &checked, ordinal, 0, &mut closure_tys, alloc);
+            rows.push((key, ordinal, facts));
+        }
+        self.closure_tys = closure_tys;
+        self.closures.extend(rows);
         self.bodies.push(Body { key, hash: hash_text(&text), text, body, tys, checked, lits });
         Ok(())
     }
@@ -1030,86 +1052,158 @@ impl World {
         self.lowered.push((key, held, String::from_str_in(text, heap())));
     }
 
-    /// Evaluates `name` and everything it needs, storing each record: its record, or the
-    /// refusal.
-    pub fn eval(&mut self, name: &str) -> Result<&ConstRecord<Alloc<'static>>, ConstError<'static>> {
-        let item = self.key(name);
-        self.eval_item(item)
-    }
-
-    pub fn eval_item(&mut self, item: ItemKey) -> Result<&ConstRecord<Alloc<'static>>, ConstError<'static>> {
-        self.eval_item_at(item, &[])
-    }
-
-    /// Evaluates `name`, a constant with const generic parameters of type `usize` only
-    /// ([`World::generic_konst`]), at the arguments `usizes`, in order.
-    pub fn eval_at(&mut self, name: &str, usizes: &[u64]) -> Result<&ConstRecord<Alloc<'static>>, ConstError<'static>> {
-        let item = self.key(name);
-        self.eval_item_at(item, usizes)
-    }
-
-    fn eval_item_at(&mut self, item: ItemKey, usizes: &[u64]) -> Result<&ConstRecord<Alloc<'static>>, ConstError<'static>> {
-        let alloc = heap();
-        // The unit's ground table and layouts: one for every evaluation of the world.
-        let (mut ground, mut layout, mut codes) =
-            self.unit.take().unwrap_or_else(|| (PortableTys::new_in(alloc), Layouts::new_in(alloc), Codes::new_in(alloc)));
-        let values: Vec<PTy> = usizes.iter().map(|&n| ground.usize_value(n).expect("a const argument in the ground table")).collect_in(alloc);
-        let args = ground.intern_list(&values).expect("the arguments in the ground table");
-        let mut settle = Settle::new(Need { kind: NeedKind::Value, item, args }, 64, alloc);
-        let mut last = None;
-        while let Some(n) = settle.next() {
-            let answer = value_of(&*self, &mut layout, &mut codes, n.item, n.args, &mut ground, self.limits, alloc);
-            let step = match crate::fact_or_need(match answer { Ok(a) => a, Err(e) => return Err(e) }) {
-                Ok(rec) => {
-                    let key = rec.key;
-                    if !self.store.iter().any(|r| r.key == key) {
-                        self.store.push(rec);
-                    }
-                    last = Some(key);
-                    settle.done();
-                    Ok(())
-                }
-                Err(Some(m)) => settle.need(m),
-                Err(None) => return Err(crate::ConstError { constant: item, at: None, refusal: crate::Refusal::Malformed { what: "a const evaluation with no answer" } }),
-            };
-            if let Err(e) = step {
-                self.unit = Some((ground, layout, codes));
-                return Err(e);
-            }
-        }
-        self.unit = Some((ground, layout, codes));
-        let key = last.expect("settled");
-        Ok(self.store.iter().find(|r| r.key == key).expect("stored"))
-    }
-
-    /// Constant `name`'s record as code the builder emits reads it back (blaze-build's
-    /// `read_back`): its record placed in memory, every scalar leaf of `ty` (a type of this
-    /// world's table) loaded through the unit's `Layouts`, depth first.
-    #[cfg(test)]
-    pub fn read_back(&mut self, name: &str, ty: PTy) -> Result<std::vec::Vec<u64>, blaze_build::read_back::ReadBackError> {
-        let alloc = heap();
-        let key = self.eval(name).unwrap_or_else(|e| panic!("{name}: {e}")).key;
-        let (mut ground, mut layouts, codes) = self.unit.take().expect("an evaluation made the unit");
-        let g = blaze_build::ground(self.fx.t.view(), ty, &[], &mut ground, alloc, &*self).expect("a ground type");
-        let got = {
-            let rec = self.store.iter().find(|r| r.key == key).expect("stored");
-            let mut cx = blaze_build::layout::LayoutCx { ground: &mut ground, facts: &*self, scratch: alloc };
-            blaze_build::read_back::read_back(g, &rec.data, &mut layouts, &mut cx)
-        };
-        self.unit = Some((ground, layouts, codes));
-        got.map(|v| v.into_iter().collect())
-    }
-
     /// Forgets every record made (the next evaluation makes them again).
     pub fn clear_records(&mut self) {
         self.store.clear();
-        // The layouts' proofs rest on records: a new unit.
+        self.irs.clear();
+        self.ir_ready = false;
         self.unit = None;
+    }
+
+    /// Takes the body-eval unit's ground table and layouts for one evaluation.
+    pub fn take_eval_unit(&mut self) -> Option<(PortableTys<'static>, Layouts<Alloc<'static>>)> {
+        self.unit.take()
+    }
+
+    /// Returns the body-eval unit's ground table and layouts after an evaluation.
+    pub fn put_eval_unit(&mut self, ground: PortableTys<'static>, layout: Layouts<Alloc<'static>>) {
+        self.unit = Some((ground, layout));
     }
 
     /// The records made so far.
     pub fn records(&self) -> usize {
         self.store.len()
+    }
+
+    /// Every checked body key in this world (insertion order).
+    pub fn body_keys(&self) -> impl Iterator<Item = ItemKey> + '_ {
+        self.bodies.iter().map(|b| b.key)
+    }
+
+    /// Whether body-eval's lowered IR has been prepared for this world.
+    pub fn ir_ready(&self) -> bool {
+        self.ir_ready
+    }
+
+    /// Marks body-eval's lowered IR prepared.
+    pub fn mark_ir_ready(&mut self) {
+        self.ir_ready = true;
+    }
+
+    /// Attaches every lowered body IR `(item, body)` at once.
+    pub fn put_irs(&mut self, bodies: impl IntoIterator<Item = (ItemKey, blaze_body::Body<Alloc<'static>>)>) {
+        for (item, body) in bodies {
+            if let Some(slot) = self.irs.iter_mut().find(|(k, _)| *k == item) {
+                slot.1 = body;
+            } else {
+                self.irs.push((item, body));
+            }
+        }
+    }
+
+    /// The verified body of `item` lowered by body-eval's test harness.
+    pub fn verified_ir(&self, item: ItemKey) -> Option<blaze_body::Verified<'_>> {
+        self.irs.iter().find(|(k, _)| *k == item).and_then(|(_, b)| blaze_body::verify(b).ok())
+    }
+
+    /// The type table of `item`'s checked record (the table its lowered body indexes).
+    pub fn item_types(&self, item: ItemKey) -> Option<PTys<'_>> {
+        self.bodies.iter().find(|b| b.key == item).map(|b| b.checked.types.view())
+    }
+
+    /// The body of `item` with its check record and type table, for an evaluator over
+    /// `blaze-body` (D119 body-eval) that lowers the checked body itself.
+    pub fn checked_parts(&self, item: ItemKey) -> Option<(Typed<'_>, &Checked<'static>)> {
+        self.bodies.iter().find(|b| b.key == item).map(|b| {
+            (
+                Typed::new(b.body.view(b.tys.view()), &b.checked, &b.text, b.lits.lend(), b.hash),
+                &b.checked,
+            )
+        })
+    }
+
+    /// The stored record of `key`, if body-eval made it.
+    pub fn record_by_key(&self, key: RecordKey) -> Option<&ConstRecord<Alloc<'static>>> {
+        self.store.iter().find(|r| r.key == key)
+    }
+
+    /// Whether static `item` is mutable in this world.
+    pub fn is_mut_static_key(&self, item: ItemKey) -> bool {
+        self.bodies.iter().find(|b| b.key == item).is_some_and(|b| b.text.trim_start().starts_with("static mut "))
+    }
+
+    /// Files a record made by another evaluator over this world (deduplicated by key).
+    pub fn insert_record(&mut self, rec: ConstRecord<Alloc<'static>>) {
+        if !self.store.iter().any(|r| r.key == rec.key) {
+            self.store.push(rec);
+        }
+    }
+
+    /// Whether ADT `adt` has a `Drop` impl in this world.
+    pub fn drop_impl_on_key(&self, adt: ItemKey) -> bool {
+        self.drop_impls.contains(&adt)
+    }
+
+    /// The world's `ManuallyDrop` ADT, if any.
+    pub fn manually_drop_key(&self) -> Option<ItemKey> {
+        self.manually_drop
+    }
+
+    /// Whether `item` is a constant or static initializer (its text starts with `const ` or
+    /// `static `, not a `const fn`).
+    pub fn item_is_const_initializer(&self, item: ItemKey) -> bool {
+        self.bodies.iter().find(|b| b.key == item).is_some_and(|b| {
+            let t = b.text.trim_start();
+            t.starts_with("static ") || (t.starts_with("const ") && !t.starts_with("const fn "))
+        })
+    }
+
+    /// Sets the world's `FnOnce::call_once` answer (pending or found).
+    pub fn set_fn_once(&mut self, answer: FnTraitMethod) {
+        self.fn_once = answer;
+    }
+
+    /// Sets the world's `Deref::deref` / `DerefMut::deref_mut` answer (pending or found).
+    pub fn set_deref(&mut self, mutbl: Mutbl, answer: FnTraitMethod) {
+        match mutbl {
+            Mutbl::Not => self.deref = answer,
+            Mutbl::Mut => self.deref_mut = answer,
+        }
+    }
+
+    /// Whether `item` is a trait method in this world's resolution table.
+    pub fn is_trait_fn_item(&self, item: ItemKey) -> bool {
+        self.resolves.iter().any(|&(trait_fn, _, _)| trait_fn == item)
+    }
+
+    /// The `Deref` / `DerefMut` fn item this world names, when it names one.
+    pub fn deref_fn_item(&self, mutbl: Mutbl) -> Option<ItemKey> {
+        let m = match mutbl {
+            Mutbl::Not => self.deref,
+            Mutbl::Mut => self.deref_mut,
+        };
+        match m {
+            FnTraitMethod::Found(k) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// The `Fn` / `FnMut` / `FnOnce` method item this world names, when it names one.
+    pub fn fn_trait_item(&self, which: blaze_build::FnTrait) -> Option<ItemKey> {
+        match self.fn_trait_method(which) {
+            FnTraitMethod::Found(k) => Some(k),
+            _ => None,
+        }
+    }
+}
+
+/// A float literal's bits at `ty` (all four widths), parsed by the evaluator's one literal
+/// reader.
+pub fn float_literal(text: &str, ty: FloatTy) -> Option<u128> {
+    match ty {
+        FloatTy::F32 => crate::lit::float(text, false).ok().map(u128::from),
+        FloatTy::F64 => crate::lit::float(text, true).ok().map(u128::from),
+        FloatTy::F16 | FloatTy::F128 => crate::soft::Format::of(ty).parse(text, heap()).ok(),
     }
 }
 
@@ -1157,6 +1251,12 @@ impl LayoutFacts for World {
 
     fn valid_range(&self, _: ItemKey) -> Result<ValidRange, blaze_build::layout::Missing> {
         Ok(ValidRange::default())
+    }
+
+    fn closure(&self, owner: ItemKey, ordinal: u32) -> Option<blaze_build::layout::ClosureFacts<'_>> {
+        let (_, _, facts) = self.closures.iter().find(|(o, ord, _)| *o == owner && *ord == ordinal)?;
+        let (kind, sig, env) = *facts.as_ref().ok()?;
+        Some(blaze_build::layout::ClosureFacts { types: self.closure_tys.view(), kind, sig, env })
     }
 }
 

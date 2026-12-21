@@ -23,7 +23,7 @@ enum Ask {
 /// Whether ground type `ty` (of `ground`) needs drop, as `core::intrinsics::needs_drop::<ty>()`.
 /// A world that answers neither fact still answers every type that reaches no ADT (`u8`, a
 /// tuple of scalars, a reference); the first ADT met is then refused naming it.
-pub(crate) fn needs_drop<W: ConstWorld>(world: &W, ty: PTy, ground: &mut PortableTys<'_>, alloc: Alloc<'_>) -> Result<bool, Refusal<'static>> {
+pub fn needs_drop<W: ConstWorld>(world: &W, ty: PTy, ground: &mut PortableTys<'_>, alloc: Alloc<'_>) -> Result<bool, Refusal<'static>> {
     let manually_drop = crate::fact_or_none(world.manually_drop());
     let mut ask = |t: PTy, g: &mut PortableTys<'_>| -> Result<Option<ItemKey>, Ask> {
         let adt = match g.view().node(t) {

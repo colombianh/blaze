@@ -14,11 +14,12 @@
 //! left `Err("Unsupported { what: \"transmute_unchecked\" }")`, right `Ok(..)`; the same
 //! constants through `transmute` pass either way.
 
+use super::FixtureEval as _;
 use super::{eval_int, refusal, world};
-use crate::{Intrinsic, Refusal};
+use blaze_consteval::{Intrinsic, Refusal};
 
 /// The world of the suite with `transmute_unchecked<Src, Dst>(src: Src) -> Dst` declared.
-fn world_unchecked() -> crate::fixture::World {
+fn world_unchecked() -> blaze_consteval::fixture::World {
     let mut w = world();
     let (p0, p1) = (w.fx.param(0), w.fx.param(1));
     w.intrinsic("transmute_unchecked", 2, &[p0], p1, Intrinsic::TransmuteUnchecked);

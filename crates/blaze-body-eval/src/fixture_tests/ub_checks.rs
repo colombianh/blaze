@@ -11,10 +11,11 @@
 //! `pub use intrinsics::ub_checks as check_library_ub;`), so every constant that builds a
 //! `Layout` (`SizedTypeProperties::LAYOUT`) calls it.
 
+use super::FixtureEval as _;
 use blaze_typeck::PNode;
 
 use super::{eval_int, refusal, world};
-use crate::{Intrinsic, Refusal};
+use blaze_consteval::{Intrinsic, Refusal};
 
 /// `ub_checks()` is `true` in a constant, the same in every root: `const fn f` takes the
 /// `true` arm in both `C1` and `C2`, and `D` reads the intrinsic directly.
