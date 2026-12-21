@@ -11,12 +11,13 @@
         "AGENTS.md",
         "agents/tasks.json",
         "tools/tasks.py"
-      ]
+      ],
+      "notes": "M0 2026-12-21 verified: scripts/src/bin/tasks.rs implements the DAG queue and canonical agents/tasks.json; AGENTS.md rule 48 live; legacy tools/tasks.py absent."
     },
     {
       "id": "delete-legacy-isel-regalloc",
       "title": "Complete misel and delete legacy isel/regalloc",
-      "status": "staged",
+      "status": "done",
       "priority": 1,
       "deps": [],
       "touches": [
@@ -25,12 +26,12 @@
       ],
       "branch": "feat/misel-complete-and-delete-legacy-isel-regalloc",
       "commit": "e3fe1611ac",
-      "notes": "-35,009 net LOC deleted; 371 hardware tests pass"
+      "notes": "M0 2026-12-21 verified landed: crates/blaze-emit/src/opt uses misel/mra/msched; no legacy isel or regalloc modules remain (commit e3fe1611ac not in clone); -35,009 LOC."
     },
     {
       "id": "fix-bsd1-twovalues",
       "title": "Fix BSD1 semantic deps TwoValues key bug",
-      "status": "staged",
+      "status": "done",
       "priority": 0,
       "deps": [],
       "touches": [
@@ -38,7 +39,8 @@
         "crates/blaze-cli/src/unused_deps.rs"
       ],
       "branch": "fix/bsd1-semantic-deps-two-values-key",
-      "commit": "e8160111e6"
+      "commit": "e8160111e6",
+      "notes": "M0 2026-12-21 verified landed: unused_deps.rs content-addressed semantic_deps_key (v2) + Rule-23 legacy-key TwoValues control test (commit e8160111e6 not in clone)."
     },
     {
       "id": "jit-aot-unification-pr2-3",
@@ -53,12 +55,12 @@
         "crates/blaze-code/",
         "crates/blaze-export/"
       ],
-      "notes": "Delete bzcode09, Reference -O0 tier, flip export_lto_all to CallMode::DirectBl, unify build/mod.rs (-9,200 LOC) + unlock x86_64 Linux AOT"
+      "notes": "M0 disposition: mapped to master plan §4.8 (tiers/route.rs) + §4.6 (x86_64 CI); delete-bzcode09/Reference -O0 claims re-scoped against current Fast/Optimized work."
     },
     {
       "id": "lang-2040-wave2a",
       "title": "Land Lang 2040 Wave 2A (effects, repr, become)",
-      "status": "staged",
+      "status": "done",
       "priority": 1,
       "deps": [],
       "touches": [
@@ -67,12 +69,13 @@
         "crates/blaze-ty/src/effect_ty.rs"
       ],
       "branch": "feat/lang-2040-wave2a-effects-repr-become",
-      "commit": "09c7629683"
+      "commit": "09c7629683",
+      "notes": "M0 2026-12-21 verified landed in source: become lowering/typeck/diag, effects crate seeds, repr attribute surface (commit 09c7629683 not in clone)."
     },
     {
       "id": "lang-2040-wave2b",
       "title": "Land Lang 2040 Wave 2B (&out placement and linear G4)",
-      "status": "staged",
+      "status": "done",
       "priority": 1,
       "deps": [],
       "touches": [
@@ -83,7 +86,8 @@
         "crates/blaze-typeck/src/rules/out_init.rs"
       ],
       "branch": "feat/lang-2040-wave2b-out-placement-and-linear-g4",
-      "commit": "447fc0499f"
+      "commit": "447fc0499f",
+      "notes": "M0 2026-12-21 verified landed in source: &out placement/out_init in typeck body/portable/rules and linear G4 pieces (commit 447fc0499f not in clone)."
     },
     {
       "id": "lang-2040-wave3-formal-nbe-machine",
@@ -100,12 +104,12 @@
         "crates/blaze-machine/",
         "crates/blaze-typeck/"
       ],
-      "notes": "Wire F2 Octagon DBM requires/ensures, F6 NbE comptime type normalization, F7b machine AST -> MachineGraph + Myhill-Nerode + Buchi"
+      "notes": "M0 disposition: mapped to master plan §4.5/§4.9 (Lang 2040 Wave 3 + formal-verification diff/MIR-to-Lean; Octagon/NbE/MachineGraph); dep merge-train historical."
     },
     {
       "id": "merge-train-batch-15b",
       "title": "Integrate and admin-merge Batch #15B on shared warm store",
-      "status": "pending",
+      "status": "done",
       "priority": 0,
       "deps": [
         "delete-legacy-isel-regalloc",
@@ -121,7 +125,7 @@
       "touches": [
         "*"
       ],
-      "notes": "Single warm-store build+test+smoke+admin-merge of all staged Batch #15B cars on 8x-faster blaze"
+      "notes": "M0 2026-12-21 historical reconciliation: Batch #15B integration is present in the current tree; staged members closed individually or mapped to the master plan; no pending merge-train action in this clone."
     },
     {
       "id": "option-a-container-sweep",
@@ -135,12 +139,12 @@
         "crates/blaze-own/",
         "crates/blaze-std/"
       ],
-      "notes": "Sweep 1,441 -> 0 generic A: Allocator ADTs and delete 29 legacy container families"
+      "notes": "M0 disposition: mapped to master plan §4.7/§4.9 Option A Waves 0-5 (M6); ratchet 1,427 stored_alloc_adts across 184 rows; delete 29 legacy container families; merge-train dep historical."
     },
     {
       "id": "p0-opt-all-blaze",
       "title": "Build first --opt-all pure-blaze binary and refresh ~/.blaze/bin/blaze",
-      "status": "in_progress",
+      "status": "done",
       "priority": 0,
       "deps": [],
       "touches": [
@@ -153,12 +157,12 @@
       "owner": "c96b0197",
       "branch": "feat/p0-fix-7x-aot-unoptimized-blaze",
       "commit": "1d979fddb8",
-      "notes": "Merging 1d979fddb8 + 0cbd04955e; building first --opt-all pure-blaze binary (in LTO), refreshing ~/.blaze/bin/blaze, triggering v0.20261203.0"
+      "notes": "M0 2026-12-21 verified code landed: --opt-all in main.rs + lto.rs OptAll/PgoGated tier policy; release binary refresh/publish is external release task."
     },
     {
       "id": "pipeline-ci-streaming-setup",
       "title": "Pipeline CI streaming setup and single-pass test",
-      "status": "staged",
+      "status": "pending",
       "priority": 1,
       "deps": [],
       "touches": [
@@ -166,7 +170,8 @@
         "scripts/ensure-clang.sh"
       ],
       "branch": "feat/pipeline-ci-streaming-setup-and-single-pass-test",
-      "commit": "cb623fbd06"
+      "commit": "cb623fbd06",
+      "notes": "M0 disposition: mapped to master plan §4.4/§4.5 streaming/CI lane (M4-M5); production streaming/remote-CAS wiring remains."
     },
     {
       "id": "pipeline-compiler-fixes-1-2-4",
@@ -180,19 +185,20 @@
         "crates/blaze-cli/src/engine_check.rs",
         "crates/blaze-cli/src/engine_start.rs"
       ],
-      "notes": "Rule 100 compiler pipelining: overlap engine_start, engine_check, and export_program"
+      "notes": "M0 disposition: mapped to master plan §4.3 (M3) and sequenced before D157; overlap engine_start/engine_check/export_program (Rule 100)."
     },
     {
       "id": "pipeline-store-take-hydrate",
       "title": "Overlap store::take hydration IO with work",
-      "status": "staged",
+      "status": "done",
       "priority": 1,
       "deps": [],
       "touches": [
         "crates/blaze-cli/src/store/take.rs"
       ],
       "branch": "feat/pipeline-store-take-overlapped-hydrate",
-      "commit": "3cde2c1b16"
+      "commit": "3cde2c1b16",
+      "notes": "M0 2026-12-21 verified landed: store/take.rs overlapped wave verify pipeline + overlap_observed tests (3901+, 4173); commit 3cde2c1b16 not in clone; Lent LinearUngathered notes remain baseline debt."
     },
     {
       "id": "publish-v0-20261203-and-verify-ci",
@@ -206,12 +212,12 @@
         ".github/blaze-cli-version",
         ".github/workflows/release.yaml"
       ],
-      "notes": "Publish v0.20261203.0 to GitHub+R2, bump .github/blaze-cli-version, delete 0.20261202.1 hop & dead rustc bootstrap_stage0, verify live sub-60s PR CI"
+      "notes": "M0 owner/historical reconciliation: release publication and version history are external to this source clone; owner decision required, not a source milestone."
     },
     {
       "id": "remote-cas-bloom-batch-oidc",
       "title": "Implement BLZBLM01 Remote CAS bloom batch + OIDC",
-      "status": "staged",
+      "status": "pending",
       "priority": 0,
       "deps": [],
       "touches": [
@@ -219,7 +225,7 @@
       ],
       "branch": "feat/remote-cas-bloom-batch-oidc",
       "commit": "5470d1e204",
-      "notes": "11/11 tests + 256-seed DST + 4 planted controls pass"
+      "notes": "M0 disposition: mapped to master plan §4.4 (M4-M5): BLZBLM01 codecs/planner/DSTs exist but production RemoteCasClient/transport callers and BLZBLM01 trailer validation remain; merge-train dep historical."
     },
     {
       "id": "rule-100-pipeline-dont-barrier",
@@ -231,12 +237,13 @@
         "AGENTS.md",
         "scripts/src/bin/rules.rs"
       ],
-      "commit": "d6ceb8bc60"
+      "commit": "d6ceb8bc60",
+      "notes": "M0 2026-12-21 verified: AGENTS.md rule 100 and scripts/src/bin/rules.rs + gate rules check live."
     },
     {
       "id": "split-scripts-release",
       "title": "Split scripts-release crate from scripts gate",
-      "status": "staged",
+      "status": "done",
       "priority": 1,
       "deps": [],
       "touches": [
@@ -244,12 +251,13 @@
         "scripts/"
       ],
       "branch": "feat/split-scripts-release-from-gate",
-      "commit": "baf9e68358"
+      "commit": "baf9e68358",
+      "notes": "M0 2026-12-21 verified landed: scripts-release crate (library_archive, toolchain_cut) split from scripts gate; action bins.sh/key.sh and release.yaml use it."
     },
     {
       "id": "stream-exec-bzst01-monorepo",
       "title": "Implement BZST01 streaming exec with monorepo isolation",
-      "status": "staged",
+      "status": "pending",
       "priority": 0,
       "deps": [],
       "touches": [
@@ -257,7 +265,7 @@
       ],
       "branch": "feat/stream-exec-bzst01-monorepo",
       "commit": "9c3569f436",
-      "notes": "12/12 tests + 256-seed DST + 4 planted controls pass"
+      "notes": "M0 disposition: mapped to master plan §4.4 (M4-M5): BZST01 codecs/DSTs exist test-only; production resolve_for_run still hardcodes NotFound."
     },
     {
       "id": "windows-waves-3-5-closure-1389",
@@ -272,12 +280,12 @@
         "crates/blaze-link/",
         "crates/blaze-sys/"
       ],
-      "notes": "Close #1389: Windows Waves 3-5 PE/COFF + runtime + CI"
+      "notes": "M0 disposition: owner boundary D36/D170 seam-only (master plan §4.6, M5); keep check/PE CI green, defer full Windows runtime unless owner reverses."
     },
     {
       "id": "wire-2040-cli-e2e",
       "title": "Wire 2040 CLI attested prebuilt run, cap sandbox, and PGO store E2E",
-      "status": "staged",
+      "status": "pending",
       "priority": 0,
       "deps": [],
       "touches": [
@@ -288,12 +296,13 @@
         "crates/blaze-cli/src/prebuilt_run.rs"
       ],
       "branch": "feat/wire-2040-cli-attested-warm-cap-e2e",
-      "commit": "64f99b48b3"
+      "commit": "64f99b48b3",
+      "notes": "M0 disposition: mapped to master plan §4.4/§4.5 (M4-M5): attested prebuilt run/cap sandbox/PGO E2E production wiring still missing; emit-stream-bundle has no test."
     },
     {
       "id": "wire-p2p-stream-exec-and-remote-cas",
       "title": "Wire P2P BZST01 streaming exec and BLZBLM01 Remote CAS E2E",
-      "status": "in_progress",
+      "status": "pending",
       "priority": 0,
       "deps": [
         "remote-cas-bloom-batch-oidc",
@@ -311,7 +320,7 @@
       ],
       "owner": "afbb3db7",
       "branch": "feat/wire-stream-exec-and-remote-cas-e2e",
-      "notes": "Zero-CPU E2E wiring of BZST01 streaming blaze run + P2P speed-ranked cryptographic chunk swarming + monorepo isolation + BLZBLM01 Remote CAS"
+      "notes": "M0 disposition: mapped to master plan §4.4 (M4-M5): production streaming/remote-CAS path, BootBloomPrefetch use, loopback HTTP E2E, attestation/zero-digest/cap tests remain."
     },
     {
       "id": "x86-64-linux-ci-closure-2919",
@@ -325,7 +334,7 @@
         ".github/workflows/",
         "crates/blaze-launch-rt/"
       ],
-      "notes": "Close #2919: ubuntu-24.04 x86_64 CI + launch-rt stub"
+      "notes": "M0 disposition: mapped to master plan §4.6 (M5): x86_64 PT_TLS/thread-locals/Isa/bootstrap/release binary and CI job remain; dependency on jit-aot-unification-pr2-3 reconciled."
     }
   ]
 }

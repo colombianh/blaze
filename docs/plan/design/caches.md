@@ -2,6 +2,7 @@
 status: plan
 summary: The inventory of every place blaze keeps a result to avoid work, with the grain of each key, how it is invalidated and bounded, its defect and owner; and every hash function by use. The `domains` script holds each hash domain and each non-BLAKE3 hasher in the tree to a row here.
 date: 2026-11-12
+unbuilt: [crates/blaze-scope/examples/pipeline.rs]
 ---
 # Caches: the inventory
 

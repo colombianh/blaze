@@ -2,6 +2,7 @@
 status: plan
 summary: "How a body, a surface and a unit manifest are found: by what their work read, not by their text and everything reachable from it by name, so an unrelated edit moves no key, nothing is refiled or copied, and correctness rests on one claim (the read set is complete). Decided as D39 and built in blaze-keyed. The change, why it is sound, its cost against the floor, tests, and the end state of what an edit costs, with the pieces of it built and left."
 date: 2026-11-16
+unbuilt: [crates/blaze-drive/src/pointers.rs]
 ---
 # Read-addressed records: find a result by what it read
 

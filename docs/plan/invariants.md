@@ -199,8 +199,6 @@ By level: 230 tested, 87 simulated, 1 model-checked, 15 proved.
 
 - **`reused_child_slots_up_to_64_handle_concurrent_spawns_late_answers_and_churn`** *simulated* (`crates/blaze-engine/src/code_pool_relay_sim.rs`): up to 64 bounded child slots reused across sequential & concurrent incarnations with interleaved in-flight makes, early exits, and `Late` timeouts never fail with `ExitedChild`, never leak slots, and deliver every live child's exact serial answer.
   Controls: `missing_reopen_on_slot_reuse`.
-- **`a_crash_at_any_point_of_a_write_leaves_the_last_committed_answer_whole`** *simulated* (`crates/blaze-engine/src/pages_sim.rs`): a crash at any point of a page-backed answer write leaves the last committed answer whole, pins every live page, and never trusts a segment proof from an earlier boot.
-  Controls: `pages_not_pinned`, `the_boot_ignored`.
 
 ### blaze-fetch
 
@@ -743,8 +741,6 @@ By level: 230 tested, 87 simulated, 1 model-checked, 15 proved.
 
 - **`cold_demands_match_serial_execution`** *simulated* (`crates/blaze-engine/src/code_pool_sim.rs`): all replies of a concurrent cold request agree with serial demand execution, including slot, recipient, order and refusal. Every make has one owner.
   Controls: `double_ownership`, `publication_in_completion_order`, `a_speculative_entry`, `a_lost_refused_waiter`, `uncancelled_speculation`.
-- **`the_header_index_answers_as_the_pages_across_both_writers`** *simulated* (`crates/blaze-engine/src/headers_sim.rs`): across both phase and ready commits and crashes, the producer header index answers identically to reading the pages directly and never serves stale shards. Expected: "test headers_sim::the_header_index_answers_as_the_pages_across_both_writers ... ok".
-  Controls: `a_ready_commit_that_keeps_the_shards`.
 
 ### blaze-flow
 

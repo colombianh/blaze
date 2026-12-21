@@ -1,8 +1,8 @@
 # Blaze Plans — Audited Ordered Execution Plan & Peak Worker Instructions
 
-Status snapshot: **2026-12-20** (D225 closure verified: Stage-2 self-host build, fresh-home smokes, and `format-core` check pass; D225 switch row removed; pre-existing baseline exceptions and governance results recorded in NEEDS.md 20:55 UTC note).
+Status snapshot: **2026-12-21** (Post-D225 execution: master plan at `../POST-D225-ROADMAP-MASTER-PLAN-20261221.md`; D225 closed; M0 baseline/truth pass complete—switches/homes/orphans/reality/docs/lean sources clean, host full-gate baseline 36/59 pass with 23 pre-existing failures recorded in `../M0-evidence-20261221/STATUS.md`; M1 execution brief at `../M1-EXECUTION-BRIEF-20261221.md`. Historical D225 sections below retained for provenance.)
 Source of record: `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-main` (Git branch **mine/d225-stage1-20261218** on `https://github.com/colombianh/blaze.git`).
-Companion handoff state: `NEEDS.md`. Storage & evidence rules: `../AGENTS.md` *(external SN850X workspace file, outside Git tree)*, `AGENTS.md`, `tools/gate.txt`.
+Companion handoff state: `NEEDS.md`. Storage & evidence rules: `../AGENTS.md` *(external SN850X workspace file, outside Git tree)*, `AGENTS.md`, `tools/gate.txt`. M0 deliverables: design-doc matrix `../POST-D225-DESIGN-DOC-MATRIX-20261221.md`, baseline exceptions `../M0-evidence-20261221/BASELINE-EXCEPTIONS.md`, reusable runner `../POST-D225-RUNNER-20261221.sh`.
 
 Every step below has **exact commands**, **root-cause pointers**, and **observable exit criteria**. Never count exit code `0`, `--version`, empty output, or `not-run` tests as proof (Rule 61, Rule 68).
 
@@ -24,7 +24,7 @@ cd "/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-
 
 ---
 
-## 1. Finish D225 `FrontEnd` Seam Gate (First Priority)
+## 1. Finish D225 `FrontEnd` Seam Gate (First Priority) — COMPLETED 2026-12-20
 
 ### Step 1.1 — Diagnose `build16` `TwoValues` and Complete Clean Stage-1 (`build17`)
 
@@ -201,6 +201,8 @@ Run against `/home/serg/D225-stage2-<YYYYMMDD>/inst/blaze` in a fresh isolated s
 
 ## 2. Post-D225 Ledger Order (Peak Execution Playbooks)
 
+**Execution note (2026-12-21):** the source-audited, complete post-D225 master plan is `../POST-D225-ROADMAP-MASTER-PLAN-20261221.md` (includes D161, codegen tiers, design-doc completeness matrix, corrected state/counts, and milestone gates). Sections below remain the ordered ledger overview; where they disagree with source, the master plan and source win. D231 and Option A are partially built in source (not unstarted); D161 is a required prerequisite; `MAX_CODE_WORKERS` is 64.
+
 Execute strictly in order. **Never batch unverified removals of `tools/switches.txt` rows.** Every item requires: (a) failing E2E / causal test first (Rule 23, Rule 102), (b) whole-port deletion of the old path in the same change (Rule 24, Rule 30), (c) Stage-2 compiler check + test verification, (d) `tools/gate.txt` green + `switches-check` + `reality write/check`, (e) hash-verified sync & ledger update.
 
 ### 2.1 — D119 One Lowering (`docs/plan/design/backend-next.md`, P7)
@@ -246,15 +248,17 @@ Execute strictly in order. **Never batch unverified removals of `tools/switches.
 
 ### 2.4 — Lang 2040 Wave 3 (+ D231 `blaze-effects` & D226 `bstd::sync::Memo`)
 
-**Goal:** Wire compiler-enforced effect checking (`panic`, `alloc`, `block`, `diverge`, `state`), replace `bstd::sync::Memo`'s interim `Immutable`/`AssumedPure` with `#[blaze::pure] F`, and migrate `SharedLazyFront` onto `bstd::sync::Memo` (closes **`tools/switches.txt` lines 19 & 26**).
+**Source-audit note (2026-12-21):** see master plan §4.5/§4.9. D231 hook/adapters/type-param column are partially built (`blaze-ladder/src/front2/project.rs`, `effects_driver.rs`); D226 `MAX_CODE_WORKERS` is 64; ratchet generator for `thread_bound_cache` does not exist; effect-summary lints are unbuilt. Use master plan for execution.
 
-- **D231 (`docs/plan/design/effect-check.md`, `switches.txt:26`)**:
+**Goal:** Wire compiler-enforced effect checking (`panic`, `alloc`, `block`, `diverge`, `state`), replace `bstd::sync::Memo`'s interim `Immutable`/`AssumedPure` with `#[blaze::pure] F`, and migrate `SharedLazyFront` onto `bstd::sync::Memo` (closes **`tools/switches.txt` lines 19 & 25**).
+
+- **D231 (`docs/plan/design/effect-check.md`, `switches.txt:25`)**:
   - Wire the `blaze check` hook in `crates/blaze-ladder/src/front2/check.rs` + `BodyFacts`/`EffectFacts` adapters over checked records + `EffectSummary` (tag 29) SCC solver in `crates/blaze-effects`.
   - Widen `blaze-solve` `FnPtrHeader` for in-signature effect-row grammar and type-parameter attribute column (`#[blaze::pure] F`).
-  - Flip `crates/blaze-surface/src/tool_attrs.rs` from `Unchecked` to checked; replace `Memo::get_or_compute`'s `F: Immutable` / `AssumedPure` in `crates/blaze-std/src/sync/memo.rs` with `#[blaze::pure] F`; delete `Immutable` and `AssumedPure`. Remove line 26 from `tools/switches.txt`.
+  - Flip `crates/blaze-surface/src/tool_attrs.rs` from `Unchecked` to checked; replace `Memo::get_or_compute`'s `F: Immutable` / `AssumedPure` in `crates/blaze-std/src/sync/memo.rs` with `#[blaze::pure] F`; delete `Immutable` and `AssumedPure`. Remove line 25 from `tools/switches.txt`.
 - **D226 (`docs/plan/design/shared-memo.md`, `switches.txt:19`)**:
   - Port `SharedLazyFront`'s sharded `ReadLock` maps (`crates/blaze-ladder/src/front2/program/lazy/shared.rs`) and remaining `Records` `RefCell` memos onto `bstd::sync::Memo`.
-  - Remove `MAX_CODE_WORKERS = 16` cap once `&Records` is lock-free `Sync`; verify with `blaze::thread_bound_cache` ratchet shrinking and `blaze test` scaling benchmark. Remove line 19 from `tools/switches.txt`.
+  - Remove `MAX_CODE_WORKERS = 64` cap (`crates/blaze-cli/src/test_drive.rs:2505`) once `&Records` is lock-free `Sync`; verify with `blaze::thread_bound_cache` ratchet shrinking (ratchet tooling to be added) and `blaze test` scaling benchmark. Remove line 19 from `tools/switches.txt`.
 - **Lang 2040 Wave 3 (`AGENTS.md`, `docs/plan/design/sans-io-machines.md`)**:
   - Complete `.do` / `bstd::actors` V1->V2, Tier-0 reflection/`inline for`/`#[repr(soa)]`, and Lean-4 formal verification gate checks (`lean_gate`, `blaze-verify`).
 - **Exit criteria:** Both D231 & D226 rows removed from `tools/switches.txt`, `blaze-effects` + `bstd::sync::Memo` DST/unit tests pass, `lean_gate` green.
@@ -274,8 +278,8 @@ Execute strictly in order. **Never batch unverified removals of `tools/switches.
 - **Option A (`docs/plan/design/using-alloc-unification.md`)**:
   - Complete Wave-0 compiler prerequisites G1–G6 (`using alloc: Alloc<'_>`, `Provide<Alloc<'_>>`, lexical `region` / `T in r`, automatic `DropWith<Alloc<'_>>` with 0-instruction `BumpAlloc` elision).
   - Execute Waves 1–5 whole-tree migration to the 12 canonical 0-byte-stored-allocator containers (`Vec`, `String`, `Soa`, etc.), deleting all `Frame*`/`Unmanaged*`/`A*`/`B*`/`<..., A: Allocator>` duplicates until `stored_alloc_adts = 0` in `tools/ratchets/sans-io.txt`.
-- **D228 (`docs/plan/design/bounds-have-parents.md`, `tools/switches.txt:23`)**:
-  - Create `tools/ratchets/freestanding-bound.txt`, register & enable `blaze::freestanding_bound` workspace-wide, implement `SharedBudget` and `Scope` taking `ChildOpts`, port every non-root `Frame::with_reserve` sub-allocator to `parent.child(ChildOpts { name, share }, tag)` until the ratchet reaches `0`. Remove line 23 from `tools/switches.txt`.
+- **D228 (`docs/plan/design/bounds-have-parents.md`, `tools/switches.txt:22`)**:
+  - Create `tools/ratchets/freestanding-bound.txt`, register & enable `blaze::freestanding_bound` workspace-wide, implement `SharedBudget` and `Scope` taking `ChildOpts`, port every non-root `Frame::with_reserve` sub-allocator to `parent.child(ChildOpts { name, share }, tag)` until the ratchet reaches `0`. Remove line 22 from `tools/switches.txt`.
 - **Crate Splits (`docs/plan/design/cli-split.md`, `docs/plan/design/ladder-split.md`)**:
   - Only split AFTER open switches delete the ~54k lines of legacy code in `blaze-cli` and `tabled.rs`/`place.rs` in `blaze-ladder`.
   - Use `git mv` / `blaze_script::ratchet::Moves` (`base` rename credit) so every newly extracted crate starts `#![no_std]` and gate-clean under `tools/gate.txt`.
@@ -285,9 +289,9 @@ Execute strictly in order. **Never batch unverified removals of `tools/switches.
 
 ## 3. Complete Audited Inventory of Open `tools/switches.txt` Rows
 
-Audited directly against `tools/switches.txt` (SHA-256 `962929c3e5cae8502d5f8e43a50dd166765367c0c6d04da97c5dbaa0320d3217`): **17 active path rows** + **11 commented item-level rows**. *(Earlier `PLANS.md` omitted lines 17, 18, 20 and the 11 item-level rows — all restored below.)*
+Audited directly against `tools/switches.txt` (SHA-256 `71f987efffeaf215716e4dab879898ed954d94d654f0b41d785e22b1609afb78`): **16 active path rows** (lines 10-25) + **9 real item-level switch comments** (lines 31-39 after deleting already-landed h1/fuse rows). *(D225 seam row closed and removed; item rows are comments unenforced by `switches-check` and need explicit old-symbol gates.)*
 
-### 3.1 Active Path Rows (17 rows)
+### 3.1 Active Path Rows (16 rows)
 
 | Line | Old Path (Deleted on Close) | New Path (One Home) | Decision / Doc | Plan Section |
 |---|---|---|---|---|
@@ -303,19 +307,16 @@ Audited directly against `tools/switches.txt` (SHA-256 `962929c3e5cae8502d5f8e43
 | 19 | `crates/blaze-ladder/src/front2/program/lazy/shared.rs` | `crates/blaze-std/src/sync/memo.rs` | D226 (`shared-memo.md`) | §2.4 |
 | 20 | `crates/blaze-ladder/src/front2/program/tabled.rs` | `crates/blaze-ladder/src/front2/program/lazy` | `one-front-end.md` (`ladder-split.md` D3) | Migrate ladders/survey/suite to `LazyProgram`; delete `Front2Program`, `tabled.rs`, `suite.rs`, `walk_report.rs`, `left_out.rs`, `reach/` |
 | 21 | `crates/blaze-ladder/src/place.rs` | `crates/blaze-run` | D159 (`ladder-split.md` D3) | Migrate rungs to `blaze-run::Parent`; delete `place.rs`, `trap.rs`, `stub.rs`, `argv.rs`, `build_from`, `run/run_built` |
-| 22 | `crates/blaze-ladder/src/seam.rs` | `crates/blaze-query` | **D225 (`query-answers.md`)** | **§1 (ACTIVE GATE — close first)** |
-| 23 | `crates/blaze-mem/src/frame.rs` | `crates/blaze-mem/src/bound.rs` | D228 (`bounds-have-parents.md`) | §2.6 |
-| 24 | `crates/blaze-proc-macro/src/server.rs` | `crates/blaze-macro-run/src/server.rs` | D175 (D193 point 1, piece 0) | Run proc macros solely through `blaze-macro-run`; delete `blaze-proc-macro/src/server.rs` |
-| 25 | `crates/blaze-scope/src/resolve.rs` | `crates/blaze-scope/src/cells` | D158 (`end-state.md`) | Decide names by module cells on demand; delete `CrateScope` & per-module core in `resolve.rs` |
-| 26 | `crates/blaze-std/src/sync/memo.rs` | `crates/blaze-effects` | D231 (`effect-check.md`) | §2.4 |
+| 22 | `crates/blaze-mem/src/frame.rs` | `crates/blaze-mem/src/bound.rs` | D228 (`bounds-have-parents.md`) | §2.6 |
+| 23 | `crates/blaze-proc-macro/src/server.rs` | `crates/blaze-macro-run/src/server.rs` | D175 (D193 point 1, piece 0) | Run proc macros solely through `blaze-macro-run`; delete `blaze-proc-macro/src/server.rs` |
+| 24 | `crates/blaze-scope/src/resolve.rs` | `crates/blaze-scope/src/cells` | D158 (`end-state.md`) | Decide names by module cells on demand; delete `CrateScope` & per-module core in `resolve.rs` |
+| 25 | `crates/blaze-std/src/sync/memo.rs` | `crates/blaze-effects` | D231 (`effect-check.md`) | §2.4 |
 
-### 3.2 Commented Item-Level Switches (`tools/switches.txt:32-42`, 11 rows)
+### 3.2 Commented Item-Level Switches (`tools/switches.txt:31-39`, 9 remaining; h1/fuse already landed and removed)
 
-Port last callers and delete old forms in whole-ports (Rule 24):
+Port last callers and delete old forms in whole-ports (Rule 24). Each row needs an explicit old-symbol absence check/gate before its comment row is removed:
 - `blaze-file-items/src/lib.rs`: free `outline*` functions -> `OutlineScratch` methods (`walk.rs`).
 - `blaze-format-core/src/writer.rs`: `Writer::on_the_global_heap_until_ported` -> `Writer::new`; `Aligned` -> `AlignedIn`.
-- `blaze-h1/src/out.rs`: `impl Out for alloc::vec::Vec<u8>` -> `blaze_own::Vec<u8, B>`.
-- `blaze-ids/src/fuse.rs`: `Fuse8::{of, decode, encode}` -> `of_in`, `decode_in`, `encode_into`.
 - `blaze-launch/src/sink.rs`: `alloc::vec::Vec` impls -> `blaze_own::Vec`.
 - `blaze-mem/src/frame.rs` (+ `arena.rs` `ArenaLocal`): `alloc_slice_copy` -> `put_slice`, `alloc_str` -> `put_str`, `alloc_slice_fill_with`/`alloc_slice_from_iter` -> `put_iter` / `FrameBox::from_iter_in`.
 - `blaze-own/src/alloc_ref.rs`: `Bump::{alloc_val, alloc_slice_copy, alloc_str}` -> `Arena::{put, put_slice, put_str}`.

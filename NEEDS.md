@@ -1,7 +1,7 @@
 # Blaze Needs — Audited Working Handoff & Next-Worker Instructions
 
-Status snapshot: **2026-12-20** (D225 closure verified: Stage-2 self-host build and smokes pass; switch row removed; pre-existing baseline exceptions recorded below; older sections retained as history).
-Source of record: `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-main` (Git branch **mine/d225-stage1-20261218** on `https://github.com/colombianh/blaze.git`).
+Status snapshot: **2026-12-21** (D225 closed; post-D225 M0 baseline/truth pass complete—governance clean, host full-gate baseline 36/59 pass with 23 pre-existing failures recorded in `../M0-evidence-20261221/STATUS.md`; master plan at `../POST-D225-ROADMAP-MASTER-PLAN-20261221.md`; M1 brief at `../M1-EXECUTION-BRIEF-20261221.md`; older D225 sections retained as history).
+Source of record: `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-main` (Git branch **mine/d225-stage1-20261218** on `https://github.com/colombianh/blaze.git`). Post-D225 execution plan (source-audited 2026-12-21): `../POST-D225-ROADMAP-MASTER-PLAN-20261221.md`; M0 baseline/truth pass in progress.
 
 > **2026-12-20 progress note (authoritative over stale sections below until rewritten):**
 > D225 `FrontEnd` seam row closed: `crates/blaze-ladder/src/seam.rs -> crates/blaze-query` removed from `tools/switches.txt`; Stage-1s -> Stage-2 self-host build and fresh-home smokes verified. Pre-existing baseline exceptions are recorded in the 20:55 UTC note. Source of record: `/Volumes/SN850X_macOS - Data/Forge/workspaces/blaze/blaze full source/blaze-main`, branch `mine/d225-stage1-20261218`.
@@ -133,7 +133,7 @@ Evidence labels used throughout this document (Rule 61, `claims-from-evidence`):
    - Stage-2 self-check / determinism check.
 7. **Close D225 row & run governance gates**:
    - remove line 22 (`crates/blaze-ladder/src/seam.rs -> crates/blaze-query`) from `tools/switches.txt`;
-   - run `homes` `switches-check`, `reality` `write` + `check` (note: `agents/LIVE_REALITY.md` currently still says `27 active switches` while `tools/switches.txt` has 17 active path rows + 11 item-level rows), and `docs` `check`;
+   - run `homes` `switches-check`, `reality` `write` + `check` (resolved: `agents/LIVE_REALITY.md` reports 16 active switches; `tools/switches.txt` has 16 active path rows + 9 item-level comments after stale h1/fuse rows were removed), and `docs` `check`;
    - record full D225 closure evidence, hashes, logs, and verdict in `../port-one-code-record.md`.
 
 ---
@@ -182,16 +182,17 @@ Observed with the stale `inst/blaze` binary (built before the fixes above), whil
 
 ---
 
-## 4. Known Unresolved Tests Carried From Earlier Sessions (Not Freshly Re-Run Here)
+## 4. Known Unresolved Tests Carried From Earlier Sessions (Re-Run on Stage-2 2026-12-20; Still Open)
 
-Verified file/line locations in source; status remains **Unverified / open** until re-run on Stage-2:
+Verified file/line locations in source; all three were re-run on Stage-2 in fresh homes and still fail (logs `l78-s2-test-*.log` under `../D225-stage2-evidence-20261220/logs/`):
 
 | Test | Source Location | Recorded Status |
 |---|---|---|
-| `suite::fallbacks::a_defaults_literal_with_no_record_type_is_a_finding` | `crates/blaze-typeck/src/suite/fallbacks.rs:139` | Known failing (`TypeOrder` family in `s379`/`s381`/`s382`). |
-| `suite::repeat_copy::repeats_that_need_no_copy_are_accepted` | `crates/blaze-typeck/src/suite/repeat_copy.rs:158` | Known failing (`Unreached` family in `s379`/`s381`/`s382`). |
-| `tests::type_id::a_fn_pointer_type_is_described` | `crates/blaze-consteval/src/tests/type_id.rs:130` | Known failing (1/55 in `s369`/`s374`). |
+| `suite::fallbacks::a_defaults_literal_with_no_record_type_is_a_finding` | `crates/blaze-typeck/src/suite/fallbacks.rs:139` | **FAILED** on Stage-2: `Malformed(TypeOrder { node: 1, child: 1 })`, same as `s379`/`s381`/`s382`. |
+| `suite::repeat_copy::repeats_that_need_no_copy_are_accepted` | `crates/blaze-typeck/src/suite/repeat_copy.rs:158` | **FAILED** on Stage-2: `Malformed(Unreached(ExprId(0)))`, same as `s379`/`s381`/`s382`. |
+| `tests::type_id::a_fn_pointer_type_is_described` | `crates/blaze-consteval/src/tests/type_id.rs:130` | **FAILED** on Stage-2: fixture written-type resolution panic (same class as `s369`/`s374`, 1/55); also pre-existing unused dev-dep `blaze-file-items`. |
 | `io_uring_setup EPERM` / `setpriority EPERM` tests | OrbStack guest environment | **Not-run** due to container syscall policy — never count as passes. |
+| D151-class NOT RUN tests | consteval (28), body-eval (28), body-flow (8) | **Not-run/not checked** — never count as passes; must be resolved or owner-approved exception. |
 
 ---
 
