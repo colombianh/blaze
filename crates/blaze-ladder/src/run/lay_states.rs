@@ -697,16 +697,28 @@ fn build_laid<'a, P: FrontEnd>(
             return Err(refuse(function.named(), "an async block whose owner fn has no checked body"));
         };
         let view = body.view(program.body_types(ci));
-        // The flow's saved locals by identity (async-P8-4): what the build names its slots by.
-        let names = StateNames::new(&rows[..], laid.region).map_err(at_owner)?;
-        let plan = StatePlan { laid: *laid, names, plant: StatePlant::None };
+        // The flow's saved locals by identity (async-P8-4): validate the rows and hand them to
+        // the body-build coroutine lowering (which maps identities to body locals and flags).
+        let _names = StateNames::new(&rows[..], laid.region).map_err(at_owner)?;
         // Every question of the coroutine's build logged (F20), apart: its three parts' makes
         // each take these rows (BuiltParts::reads).
         let reads = ReadLog::new(ReadPlant::None, kept);
         let built = {
             let recorded = Recorded::new(&adts, &reads);
             let mut subst = Subst { args: &args, ground: &mut *ground, scratch: alloc };
-            blaze_build::build_coroutine(&view, done, c.ordinal, &mut subst, &recorded, Some(plan), Global)
+            crate::front2::body_build::build_coroutine_body(
+                program,
+                ci,
+                c.ordinal,
+                done,
+                bodies.checked,
+                *laid,
+                rows.as_slice(),
+                &mut subst,
+                &recorded,
+                alloc,
+                Global,
+            )
         };
         let built = match built {
             Ok(built) => built,

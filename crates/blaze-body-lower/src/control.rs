@@ -18,7 +18,7 @@ use blaze_body::{BlockKind, Place, Role, StmtKind};
 use blaze_own::Vec;
 use blaze_typeck::{BinOp, Edition, Expr, ExprId, List, PNode, PatId, Stmt, StmtId};
 
-use crate::scope::{Binding, Entry, Target};
+use crate::scope::{Binding, Entry, ScopeMark, Target};
 use crate::{At, BodyFacts, Construct, Lower, LowerError, MOST_POSITIONS};
 
 impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
@@ -30,6 +30,7 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
     pub(crate) fn block_into(&mut self, dest: Place, e: ExprId, stmts: List, tail: Option<ExprId>) -> Result<(), LowerError> {
         let span = self.span(e);
         let mark = self.open();
+        self.block_depths.push(mark.depth);
         let exit = if self.is_break_target(e) {
             let x = self.b.new_block(BlockKind::Normal);
             self.targets.push(Target { expr: e, exit: x, head: None, dest, mark });
@@ -59,6 +60,7 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
                 self.close(span)?;
             }
         }
+        self.block_depths.pop();
         if let Some(x) = exit {
             self.goto(x, span);
             self.b.start(x);
@@ -506,7 +508,7 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
         self.goto(head, span);
         self.b.start(head);
         let exit = self.b.new_block(BlockKind::Normal);
-        let mark = self.sched.len();
+        let mark = ScopeMark::here(self.sched.len(), self.marks.len());
         self.targets.push(Target { expr: e, exit, head: Some(head), dest, mark });
         self.open();
         self.discard(body)?;
@@ -566,7 +568,7 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
             }
         }
         self.emit_ensures(span)?;
-        self.emit_exit(0, span)?;
+        self.emit_exit(ScopeMark::all(), span)?;
         self.b.terminate(StmtKind::Return, span);
         self.dead_block();
         Ok(())

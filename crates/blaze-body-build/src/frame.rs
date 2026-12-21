@@ -422,7 +422,7 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
     }
 
     /// How a value of layout `lay` and ground type `g` is held when its address is never taken.
-    fn value_held(&self, lay: LayoutId, g: PTy) -> Result<Option<Held>, BuildError> {
+    pub(crate) fn value_held(&self, lay: LayoutId, g: PTy) -> Result<Option<Held>, BuildError> {
         let l = *self.layouts.get(lay);
         if l.tail != blaze_build::layout::Tail::Sized {
             return Err(self.unsupported("a local of an unsized type"));

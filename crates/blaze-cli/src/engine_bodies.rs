@@ -12719,10 +12719,11 @@ fn add_work(into: &mut WorkBytes, more: &WorkBytes) {
 /// `borrows::lower_and_encode_bzir01` for an uncommon construct like an `AsyncBlock` closure, or
 /// before `BodyReads::body_ir` is populated by `blaze-ladder`), keeping `check` verdicts clean.
 fn collect_body_ir_bytes<'s>(
-    _body: &blaze_ladder::front2::tables::task::BodyReads<'_>,
-    _sc: &'s Frame,
+    body: &blaze_ladder::front2::tables::task::BodyReads<'_>,
+    sc: &'s Frame,
 ) -> Option<&'s [u8]> {
-    None
+    let bytes = body.body_ir.as_ref()?;
+    Some(sc.alloc_slice_copy(bytes.as_slice()))
 }
 
 /// Translates per-module 128-bit Bloom masks accumulated by `Recorder::mod_blooms()` into exact

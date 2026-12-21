@@ -13,6 +13,7 @@ use blaze_body::{
 use blaze_own::Vec;
 use blaze_typeck::{BodyView, Checked, ClosureKind, Def, Expr, ExprId, ItemKey, PNode, PTy, PTys};
 
+use crate::scope::ScopeMark;
 use crate::{At, BodyFacts, Construct, Lower, LowerError, lower_closure, lower_coroutine};
 
 /// Resolves an [`ItemKey`] into its [`RefEntry`] metadata `(name, kind, flags, arity)` for the
@@ -138,7 +139,7 @@ pub fn lower_bundle<A: Allocator + Copy, F: BodyFacts, K: BundleKeys>(
     l.lower_into(ret, root_expr)?;
     let span = l.span(root_expr);
     l.emit_ensures(span)?;
-    l.emit_exit(0, span)?;
+    l.emit_exit(ScopeMark::all(), span)?;
     l.b.terminate(blaze_body::StmtKind::Return, span);
     l.fill_cleanups(span);
     let fmt_templates = core::mem::replace(&mut l.fmt_templates, Vec::new_in(alloc));
@@ -222,7 +223,7 @@ pub fn lower_bundle<A: Allocator + Copy, F: BodyFacts, K: BundleKeys>(
                 let cret = cl.ret;
                 if cl.block_into(cret, eid, stmts, tail).is_ok() {
                     let cspan = cl.span(eid);
-                    if cl.emit_exit(0, cspan).is_ok() {
+                    if cl.emit_exit(ScopeMark::all(), cspan).is_ok() {
                         cl.b.terminate(blaze_body::StmtKind::Return, cspan);
                         cl.fill_cleanups(cspan);
                         if let Ok(cbody) = cl.b.finish() {

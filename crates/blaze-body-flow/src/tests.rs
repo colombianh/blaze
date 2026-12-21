@@ -380,11 +380,10 @@ bb0:
     assert!(r.moves.is_empty(), "{:?}", r.moves);
 }
 
-/// D119 End-to-End Oracle Parity Suite (rule 78): runs the SAME real type-checked Rust functions
-/// through BOTH the old AST walk (`blaze_build::build`) AND the D119 unified MIR pipeline
-/// (`blaze_body_lower::lower` -> `blaze_body::verify` -> `blaze_body_build::build`), executing
-/// both resulting verified LIR functions in `blaze_lir::eval` and proving identical runtime
-/// outputs across every input.
+/// D119 End-to-End Oracle Suite (rule 78): runs real type-checked Rust functions through the
+/// D119 unified MIR pipeline (`blaze_body_lower::lower` -> `blaze_body::verify` ->
+/// `blaze_body_build::build`), executing the resulting verified LIR functions in
+/// `blaze_lir::eval` and checking their runtime outputs against the expected values.
 mod d119_oracle_parity {
     use blaze_body_lower::BodyFacts;
     use blaze_build::layout::{LayoutFacts, Missing, ReprAttrs, ValidRange};
@@ -949,11 +948,6 @@ mod d119_oracle_parity {
         world: &OracleWorld<'_>,
         cases: &[(&[Val], Val)],
     ) {
-        let mut g_old = PortableTys::new_in(heap());
-        let mut subst_old = Subst { args: &[], ground: &mut g_old, scratch: heap() };
-        let old_built = blaze_build::build(bv, ck, sig, &mut subst_old, world, heap())
-            .unwrap_or_else(|e| panic!("{name}: old walk failed: {e:?}"));
-
         let body = blaze_body_lower::lower(bv, ck, world, heap())
             .unwrap_or_else(|e| panic!("{name}: blaze-body-lower failed: {e:?}"));
         let verified = blaze_body::verify(&body)
@@ -964,12 +958,9 @@ mod d119_oracle_parity {
             .unwrap_or_else(|e| panic!("{name}: blaze-body-build failed: {e:?}"));
 
         for &(args, expected) in cases {
-            let old_out = run_in(old_built.func.view(), args, 20_000, heap()).expect("old run");
-            let new_out = run_in(new_built.func.view(), args, 20_000, heap()).expect("new run");
-            let Outcome::Returned(old_vals) = old_out else { panic!("{name}: old walk did not return for {args:?}") };
+            let new_out = run_in(new_built.func.view(), args, 20_000, heap()).expect("D119 run");
             let Outcome::Returned(new_vals) = new_out else { panic!("{name}: D119 build did not return for {args:?}") };
-            assert_eq!(old_vals.as_slice(), &[expected], "{name}: old walk mismatch for {args:?}");
-            assert_eq!(new_vals.as_slice(), old_vals.as_slice(), "{name}: D119 vs old walk divergence for {args:?}");
+            assert_eq!(new_vals.as_slice(), &[expected], "{name}: D119 mismatch for {args:?}");
         }
     }
 
@@ -996,7 +987,7 @@ mod d119_oracle_parity {
 
     /// `let 10 = (match x { 1..=5 => 10, 6 | 7 => 20, _ => 30 }) else { return x + 100; };`
     /// `let [first, .., last] = [x, 100, 200]; first + last`
-    /// Verified identical between old walk (`blaze-build`) and D119 (`blaze-body-lower` -> `blaze-body-build`).
+    /// Verified through D119 (`blaze-body-lower` -> `blaze-body-build`).
     #[test]
     fn oracle_parity_let_else_range_or_and_slice_pattern() {
         let mut fx = Fx::new();
@@ -1644,10 +1635,6 @@ mod d119_oracle_parity {
         world.closure_tys = Some(ctys);
         world.closures = &closures;
 
-        let mut g_old = PortableTys::new_in(heap());
-        let mut subst_old = Subst { args: &[], ground: &mut g_old, scratch: heap() };
-        let old_built = blaze_build::build(&bv, &ck, &sig, &mut subst_old, &world, heap()).expect("old walk builds");
-
         let body = blaze_body_lower::lower(&bv, &ck, &world, heap()).expect("D119 lowers");
         let verified = blaze_body::verify(&body).expect("D119 verifies");
         let mut g_new = PortableTys::new_in(heap());
@@ -1743,19 +1730,15 @@ mod d119_oracle_parity {
                 }
             }
         }
-        let old_tbl = Table { refs: &old_built.refs, deref_v: deref_fn.view(), index_v: index_fn.view(), c0_v: c0_fn_ptr.view(), c1_v: c1_built.func.view() };
         let new_tbl = Table { refs: &new_built.refs, deref_v: deref_fn.view(), index_v: index_fn.view(), c0_v: c0_fn_ptr.view(), c1_v: c1_built.func.view() };
 
         // For input `x`: `fp(*w) + c(w[2]) = (x + 10) + (x + x) = 3*x + 10`!
         for x in [0i64, 5, 11, -3] {
             let arg = Val::Int(u128::from(x.cast_unsigned()));
             let expected = Val::Int(u128::from((3 * x + 10).cast_unsigned()));
-            let old_out = run_calls_in(old_built.func.view(), BodyId([0; 32]), &[arg], 20_000, &old_tbl, heap()).expect("old run");
-            let new_out = run_calls_in(new_built.func.view(), BodyId([0; 32]), &[arg], 20_000, &new_tbl, heap()).expect("new run");
-            let Outcome::Returned(old_vals) = old_out else { panic!("old walk did not return for x={x}") };
+            let new_out = run_calls_in(new_built.func.view(), BodyId([0; 32]), &[arg], 20_000, &new_tbl, heap()).expect("D119 run");
             let Outcome::Returned(new_vals) = new_out else { panic!("D119 build did not return for x={x}") };
-            assert_eq!(old_vals.as_slice(), &[expected], "old walk mismatch for x={x}");
-            assert_eq!(new_vals.as_slice(), old_vals.as_slice(), "D119 vs old walk divergence for x={x}");
+            assert_eq!(new_vals.as_slice(), &[expected], "D119 mismatch for x={x}");
         }
     }
 

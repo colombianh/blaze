@@ -472,11 +472,15 @@ pub struct BorrowVerdict<'a> {
     /// The item-relative range of the closure or async block whose own flow gave `refused`;
     /// `None` for the owner's flow (the flow census names the closure a refusal is in).
     pub within: Option<(u32, u32)>,
+    /// The kept generic body (run.md R4) of a clean check, produced in `borrows_of`.
+    pub(crate) kept: Option<AVec<'a, u8>>,
+    /// The drop-elaborated `BZIR01` record of a clean check, produced in `borrows_of`.
+    pub(crate) body_ir: Option<AVec<'a, u8>>,
 }
 
 impl<'a> BorrowVerdict<'a> {
     fn new_in(alloc: Alloc<'a>) -> BorrowVerdict<'a> {
-        BorrowVerdict { findings: AVec::new_in(alloc), refused: None, within: None }
+        BorrowVerdict { findings: AVec::new_in(alloc), refused: None, within: None, kept: None, body_ir: None }
     }
 
     /// Checked to its end with no finding.
@@ -4492,6 +4496,11 @@ fn borrows_of<'n, 'a, S: NamesSource<'n>>(
     }
     verdict.findings.sort_unstable();
     verdict.findings.dedup();
+    if verdict.is_clean() {
+        let (kept, body_ir) = super::project::persist_body(r, body, &view, done, &lowering, alloc);
+        verdict.kept = kept;
+        verdict.body_ir = body_ir;
+    }
     verdict
 }
 
@@ -4741,6 +4750,10 @@ impl<'n, S: BodySource<'n>> ProjectWorld<'n, S> {
         // digest (rule 21: borrow_reads.rs, stalled_goals.rs).
         file_borrow_reads(&mut verdict, &reads, alloc);
         verdict.typed = typed;
+        if let Some(b) = borrows.as_mut() {
+            verdict.kept = b.kept.take();
+            verdict.body_ir = b.body_ir.take();
+        }
         if let Some(decision) = decision {
             decision.file(&mut verdict);
         }
@@ -4748,7 +4761,7 @@ impl<'n, S: BodySource<'n>> ProjectWorld<'n, S> {
             Some(b) => b,
             None => {
                 let why = if verdict.diagnostics.is_empty() { Untyped::TypesNotChecked } else { Untyped::TypeErrors };
-                BorrowVerdict { findings: AVec::new_in(alloc), refused: Some(BorrowRefused::Untyped(why)), within: None }
+                BorrowVerdict { findings: AVec::new_in(alloc), refused: Some(BorrowRefused::Untyped(why)), within: None, kept: None, body_ir: None }
             }
         };
         (verdict, borrows)

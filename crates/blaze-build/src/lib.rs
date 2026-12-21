@@ -221,6 +221,7 @@ pub mod imports;
 pub mod instance;
 pub mod intrinsics;
 pub mod layout;
+pub mod coroutine;
 pub mod coroutine_niche;
 pub mod coroutine_state;
 mod normalize;
@@ -231,6 +232,7 @@ pub mod start;
 pub mod tls;
 pub mod type_name;
 pub mod vtable;
+mod panic_const;
 mod walk;
 
 #[cfg(test)]
@@ -248,12 +250,12 @@ pub use instance::{
     instance_key_normalized_own, reify_shim_instance,
     reify_shim_key_args, reify_shim_of, test_report_shim_instance, test_report_shim_key_args, test_report_shim_of, vtable_shim_instance, vtable_shim_key_args, vtable_shim_of,
 };
-pub use walk::arith_checks::PanicConst;
-pub use walk::coroutine::{
-    CoroutineFacts, CoroutineOf, DO_STATUS_ASK, DO_STATUS_DONE, DoMachineError, StateShape, build_do_machine_body,
+pub use panic_const::PanicConst;
+pub use coroutine::{
+    CoroutineFacts, CoroutineOf, DO_STATUS_ASK, DO_STATUS_DONE, DoMachineError, StateShape,
     coroutine_facts, coroutine_of, coroutines_in, has_do_exprs, identity as coroutine_identity,
-    split_do_machine_body, split_do_machine_body_bounded,
 };
+pub use walk::coroutine::{build_do_machine_body, split_do_machine_body, split_do_machine_body_bounded};
 pub use coroutine_niche::{NicheRefused, StateNiche, niche_of, row_niche};
 
 /// The instance being built: its generic arguments, types of `ground`, the program's one table

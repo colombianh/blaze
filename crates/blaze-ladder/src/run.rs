@@ -2415,7 +2415,7 @@ struct StepDispatch {
     test_report: Option<ItemKey>,
     coroutine: Option<(blaze_build::CoroutineOf, crate::front2::coroutines::Part)>,
     shim: Option<crate::fn_shim::FnShim>,
-    closure: Option<(u32, blaze_build::FnTrait)>,
+    closure: Option<(u32, blaze_build::FnTrait, blaze_typeck::PTy)>,
     owner_args: List,
 }
 
@@ -3012,8 +3012,8 @@ impl<'a, 'c, P: FrontEnd> BuildState<'a, 'c, P> {
             let first = self.ground.view().list(instance.args).map_err(malformed)?.first().copied();
             let of = first.and_then(|t| blaze_build::closure_of(self.ground.view(), t));
             let which = crate::fn_shim::callable_method(&adts, instance.item).map_err(shim_refused)?;
-            match (of, which) {
-                (Some(of), Some(which)) => (Some((of.ordinal, which)), Some(of.owner_args)),
+            match (of, which, first) {
+                (Some(of), Some(which), Some(ty)) => (Some((of.ordinal, which, ty)), Some(of.owner_args)),
                 _ => return Err(callee_refusal(program, name(), instance.args, instance, crate::callee_shown::CalleeGap::NotOwnInstance, self.ground.view())),
             }
         };
@@ -3211,43 +3211,47 @@ impl<'a, 'c, P: FrontEnd> BuildState<'a, 'c, P> {
         let mut subst = Subst { args: &self.args, ground: &mut self.ground, scratch: self.alloc };
         let g = Global;
         // `drop_in_place::<T>` is built as `T`'s drop glue, never from its written body.
-        let res = if let Some(taken) = from_coroutine {
+        let map_body = |e: blaze_body_build::BuildError| {
+            crate::front2::drop_with::map_body_build_error(function.key, e)
+        };
+        let res: Result<blaze_build::Built<Global>, BuildError> = if let Some(taken) = from_coroutine {
             Ok(taken)
         } else if let Some(s) = dispatch.shim {
             match s.item {
-                Some(_) => blaze_build::build_fn_shim(s.callee, s.tuple, s.which, Some(&program.sig(i)), &mut subst, world, g),
-                None => blaze_build::build_fn_shim(s.callee, s.tuple, s.which, None, &mut subst, world, g),
+                Some(_) => blaze_body_build::build_fn_shim(s.callee, s.tuple, s.which, Some(&program.sig(i)), &mut subst, world, g),
+                None => blaze_body_build::build_fn_shim(s.callee, s.tuple, s.which, None, &mut subst, world, g),
             }
+            .map_err(map_body)
         } else if dispatch.vtable_shim.is_some() || dispatch.reify.is_some() || dispatch.test_report.is_some() || clone_row.is_some() || from_row.is_some() || fn_ptr_row.is_some() {
-            if let Some(plan) = dispatch.vtable_shim {
+            let r: Result<blaze_build::Built<Global>, BuildError> = if let Some(plan) = dispatch.vtable_shim {
                 let sig = plan.needs_sig.then(|| program.sig(i));
-                blaze_build::build_vtable_shim(plan.target, sig.as_ref(), &mut subst, world, g)
+                blaze_body_build::build_vtable_shim(plan.target, sig.as_ref(), &mut subst, world, g).map_err(map_body)
             } else if let Some(target) = dispatch.reify {
-                blaze_build::build_reify_shim(target.item, &program.sig(i), &mut subst, world, g)
+                blaze_body_build::build_reify_shim(target.item, &program.sig(i), &mut subst, world, g).map_err(map_body)
             } else if let Some(test_item) = dispatch.test_report {
                 let report_fn =run_fact(program.termination_report())?.ok_or(BuildError::NoLangFn { expr: None, name: "termination::report" });
                 report_fn.and_then(|report_fn| {
                     let report_row =blaze_build::fact_or_error(program.fn_index(report_fn))?.ok_or(BuildError::NoAbi { item: report_fn })?;
-                    blaze_build::build_test_report_shim(test_item, &program.sig(i), report_fn, &program.sig(report_row), &mut subst, world, g)
+                    blaze_body_build::build_test_report_shim(test_item, &program.sig(i), report_fn, &program.sig(report_row), &mut subst, world, g)
+                        .map_err(map_body)
                 })
             } else if let Some((s, copy)) = clone_row {
-                // A builtin clone: its bytes when `Self: Copy`, else each field's own `clone`.
                 match copy {
-                    Some(copy) => blaze_build::build_builtin_clone(s.clone, copy, &mut subst, world, g),
+                    Some(copy) => blaze_body_build::build_builtin_clone(s.clone, copy, &mut subst, world, g).map_err(map_body),
                     None => Err(BuildError::Malformed { what: "a builtin `clone` built before its `Self: Copy` was asked" }),
                 }
             } else if let Some(f) = from_row {
-                blaze_build::build_builtin_from(f.from, &mut subst, world, g)
+                blaze_body_build::build_builtin_from(f.from, &mut subst, world, g).map_err(map_body)
             } else if let Some(fp) = fn_ptr_row {
-                blaze_build::build_builtin_fn_ptr(fp.item, &program.sig(i), &mut subst, world, g)
+                blaze_body_build::build_builtin_fn_ptr(fp.item, &program.sig(i), &mut subst, world, g).map_err(map_body)
             } else {
                 Err(BuildError::Malformed { what: "unreachable builtin row" })
-            }
+            };
+            r
         } else if let Some(variant) = ctor_row {
-            // The ctor's own instance (a shim of it was taken above): its fields in, its value out.
-            blaze_build::build_ctor_fn(function.key, variant, &program.sig(i), &mut subst, world, g)
-        } else if let (Some(view), Some(done)) = (view.as_ref(), done) {
-            if let Some((ordinal, which)) = dispatch.closure {
+            blaze_body_build::build_ctor_fn(function.key, variant, &program.sig(i), &mut subst, world, g).map_err(map_body)
+        } else if let (Some(_view), Some(done)) = (view.as_ref(), done) {
+            if let Some((ordinal, which, closure_ty)) = dispatch.closure {
                 let is_own_closure_body = done
                     .closures
                     .column::<1>()
@@ -3260,48 +3264,15 @@ impl<'a, 'c, P: FrontEnd> BuildState<'a, 'c, P> {
                                 | (blaze_typeck::ClosureKind::FnOnce, blaze_build::FnTrait::FnOnce)
                         )
                     });
-                let dw_built = if is_own_closure_body {
-                    crate::front2::drop_with::build_drop_with_body_if_needed(
-                        program,
-                        i,
-                        function.key,
-                        Some(ordinal),
-                        view,
-                        done,
-                        self.checked_bodies.checked,
-                        &mut subst,
-                        world,
-                        self.alloc,
-                        g,
-                    )
+                if is_own_closure_body {
+                    crate::front2::body_build::build_closure_body(program, i, ordinal, function.key, done, self.checked_bodies.checked, &mut subst, world, self.alloc, g)
                 } else {
-                    Ok(None)
-                };
-                match dw_built {
-                    Ok(Some(built)) => Ok(built),
-                    Ok(None) => blaze_build::build_closure(view, done, ordinal, which, &program.sig(i), &mut subst, world, g),
-                    Err(e) => Err(e),
+                    blaze_body_build::build_closure_shim(closure_ty, which, &mut subst, world, g).map_err(map_body)
                 }
             } else if Some(function.key) == crate::run::run_fact(program.fn_lang(FnLang::DropInPlace))? {
-                blaze_build::build_drop_glue(view, done, &program.sig(i), &mut subst, world, g)
+                blaze_body_build::build_drop_glue(&mut subst, world, g).map_err(map_body)
             } else {
-                match crate::front2::drop_with::build_drop_with_body_if_needed(
-                    program,
-                    i,
-                    function.key,
-                    None,
-                    view,
-                    done,
-                    self.checked_bodies.checked,
-                    &mut subst,
-                    world,
-                    self.alloc,
-                    g,
-                ) {
-                    Ok(Some(built)) => Ok(built),
-                    Ok(None) => blaze_build::build(view, done, &program.sig(i), &mut subst, world, g),
-                    Err(e) => Err(e),
-                }
+                crate::front2::body_build::build_fn_body(program, i, done, self.checked_bodies.checked, &mut subst, world, self.alloc, g)
             }
         } else {
             Err(BuildError::Malformed { what: "a row with no body built as other than a ctor or its shim" })

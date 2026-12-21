@@ -20,7 +20,7 @@ use crate::AllocVec;
 use blaze_own::Vec;
 use core::alloc::Allocator;
 
-use blaze_body::{Block as BodyBlock, BlockKind as BodyKind, Local, LocalKind, Verified};
+use blaze_body::{Block as BodyBlock, BlockKind as BodyKind, Local, LocalKind, Place, Stmt, StmtKind, Value as BodyValue, Verified};
 use blaze_build::coroutine_state::LaidState;
 use blaze_build::layout::{LayoutCx, LayoutId, Layouts, Variants};
 use blaze_build::{
@@ -101,6 +101,7 @@ pub fn build_coroutine<A: Allocator + Copy>(
             layouts: Layouts::new_in(alloc),
             panic: adts.panic(),
             co: None,
+            do_co: None,
             tys: Vec::new_in(alloc),
             lays: Vec::new_in(alloc),
             held: Vec::new_in(alloc),
@@ -608,4 +609,426 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
         self.b.store(Flags::NONE, tag, ptr, off + tag_off, MemAttrs::aligned(0));
         Ok(())
     }
+}
+
+
+/// `.do` machine build state (`Some` only while building a zero-`Pin` `.do` machine body).
+#[derive(Clone, Copy)]
+pub(crate) struct DoCo {
+    /// Entry parameter 1: pointer to the caller's answer/request buffer.
+    pub(crate) answer: Value,
+    /// Entry parameter 2: pointer to the caller's completion result buffer.
+    pub(crate) out: Value,
+    /// Monotonic suspend point index in emission order.
+    pub(crate) points: u32,
+}
+
+/// Why a `.do` machine body could not be built or split into its zero-`Pin` machine.
+#[derive(Debug)]
+pub enum DoMachineError {
+    /// Building the pre-split LIR body was refused.
+    Build(BuildError),
+    /// Splitting the zero-`Pin` machine was refused.
+    Machine(blaze_lir::coroutine_machine::MachineError),
+}
+
+impl From<BuildError> for DoMachineError {
+    fn from(error: BuildError) -> Self {
+        DoMachineError::Build(error)
+    }
+}
+
+impl From<blaze_lir::coroutine_machine::MachineError> for DoMachineError {
+    fn from(error: blaze_lir::coroutine_machine::MachineError) -> Self {
+        DoMachineError::Machine(error)
+    }
+}
+
+impl core::fmt::Display for DoMachineError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            DoMachineError::Build(error) => core::fmt::Display::fmt(error, f),
+            DoMachineError::Machine(error) => core::fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl core::error::Error for DoMachineError {}
+
+impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
+    /// Sets up a `.do` machine body's frame:
+    /// - signature `(state: ptr, answer: ptr, out: ptr) -> (i64, i64)` (`state_param = 0`);
+    /// - parameters bound at their offsets in the state prefix tuple;
+    /// - non-address-taken scalar/pair locals in SSA values so no `Op::SlotAddr` crosses a
+    ///   suspension; other locals in stack slots.
+    fn machine_frame(&mut self) -> Result<(u32, u8), BuildError> {
+        let locals = usize::try_from(self.v.locals()).map_err(|_| self.malformed("too many locals"))?;
+        let mut tys: Vec<PTy, A> = Vec::with_capacity_in(locals, self.alloc);
+        let mut lays: Vec<LayoutId, A> = Vec::with_capacity_in(locals, self.alloc);
+        for i in 0..locals {
+            let l = Local(u32::try_from(i).map_err(|_| self.malformed("too many locals"))?);
+            let decl = self.v.local(l);
+            let g = self.ground(decl.ty)?;
+            let lay = self.layout(g)?;
+            tys.push(g);
+            lays.push(lay);
+        }
+        let n_args = usize::try_from(self.v.args()).unwrap_or(0);
+        let mut param_tys: Vec<PTy, A> = Vec::with_capacity_in(n_args, self.alloc);
+        for i in 0..locals {
+            let l = Local(i as u32);
+            if let LocalKind::Arg(idx) = self.v.local(l).kind {
+                let want = usize::try_from(idx).unwrap_or(usize::MAX);
+                if want >= n_args {
+                    return Err(self.malformed("a `.do` machine argument past the parameter count"));
+                }
+                while param_tys.len() <= want {
+                    param_tys.push(PTy(u32::MAX));
+                }
+                param_tys[want] = tys[i];
+            }
+        }
+        if param_tys.iter().any(|t| t.0 == u32::MAX) {
+            return Err(self.malformed("a `.do` machine body missing an argument local"));
+        }
+        let (prefix_lay, prefix_size, prefix_align) = if param_tys.is_empty() {
+            (None, 0u32, 0u8)
+        } else {
+            let list = match self.subst.ground.intern_list(&param_tys) {
+                Ok(l) => l,
+                Err(_) => return Err(self.malformed("the ground table is full")),
+            };
+            let pty = match self.subst.ground.intern(PNode::Tuple(list)) {
+                Ok(t) => t,
+                Err(_) => return Err(self.malformed("the ground table is full")),
+            };
+            let lay = self.layout(pty)?;
+            let l = *self.layouts.get(lay);
+            (Some(lay), u32::try_from(l.size).map_err(|_| self.malformed("a `.do` parameter tuple larger than 4 GiB"))?, l.align)
+        };
+        let own = self.b.sig(
+            Conv::C,
+            Variadic::No,
+            &[Param::of(Ty::PTR), Param::of(Ty::PTR), Param::of(Ty::PTR)],
+            &[Param::of(Ty::I64), Param::of(Ty::I64)],
+        );
+        self.b.set_signature(own);
+        let entry = self.b.create_block(BlockKind::Normal);
+        self.b.begin(entry);
+        let state = self.b.param(Ty::PTR);
+        let answer = self.b.param(Ty::PTR);
+        let out = self.b.param(Ty::PTR);
+        self.ret = Pass::Ignore;
+        self.do_co = Some(DoCo { answer, out, points: 0 });
+
+        let taken = self.address_taken()?;
+        self.cur.resize(locals, [None, None]);
+        for i in 0..locals {
+            let l = Local(u32::try_from(i).map_err(|_| self.malformed("too many locals"))?);
+            let decl = self.v.local(l);
+            let g = tys[i];
+            let lay = lays[i];
+            self.tys.push(g);
+            self.lays.push(lay);
+            let is_taken = taken.get(i).copied().unwrap_or(false);
+            let held = match decl.kind {
+                LocalKind::Arg(idx) => {
+                    let off = match prefix_lay {
+                        Some(pl) => self.field_off(pl, idx)?,
+                        None => 0,
+                    };
+                    Held::AtOff(state, off)
+                }
+                _ if self.layouts.get(lay).is_zst() && !is_taken => Held::None,
+                _ if !is_taken && self.value_held(lay, g)?.is_some() => self.value_held(lay, g)?.ok_or_else(|| self.malformed("a value local of no value hold"))?,
+                _ => {
+                    let sk = if matches!(decl.kind, LocalKind::Binding(_)) {
+                        SlotKind::Named
+                    } else {
+                        SlotKind::Temp
+                    };
+                    Held::Slot(self.new_slot(lay, sk)?)
+                }
+            };
+            self.held.push(held);
+        }
+        for bi in 0..self.v.blocks() {
+            let row = self.v.block(BodyBlock(bi));
+            let block = match (row.kind, self.panic) {
+                (BodyKind::Cleanup, Panic::Abort) => None,
+                (BodyKind::Cleanup, Panic::Unwind) => Some(self.b.create_block(BlockKind::Cold)),
+                (BodyKind::Normal, _) => Some(self.b.create_block(BlockKind::Normal)),
+            };
+            self.blocks.push(block);
+        }
+        let first = self.v.block_of(self.v.entry());
+        let to = self.lir_block(first)?;
+        let args = self.args_for(first)?;
+        self.b.jump((to, &args));
+        Ok((prefix_size, prefix_align))
+    }
+
+    /// Ends the LIR lifetime of stack slots whose body locals are not mentioned on any
+    /// path reachable from the resume or cancel block of the current `.do` suspension, so
+    /// zero-`Pin` splitting sees no stale `Op::SlotAddr` crossing the suspend.
+    pub(crate) fn machine_kill_dead_slots(&mut self, resume: BodyBlock, cancel: BodyBlock) -> Result<(), BuildError> {
+        let n = usize::try_from(self.v.blocks()).unwrap_or(0);
+        let locals = usize::try_from(self.v.locals()).unwrap_or(0);
+        let mut seen: Vec<bool, A> = Vec::new_in(self.alloc);
+        seen.resize(n, false);
+        let mut live: Vec<bool, A> = Vec::new_in(self.alloc);
+        live.resize(locals, false);
+        let mut work: Vec<BodyBlock, A> = Vec::new_in(self.alloc);
+        work.push(resume);
+        work.push(cancel);
+        while let Some(b) = work.pop() {
+            let bi = b.index();
+            if seen.get(bi).copied().unwrap_or(true) {
+                continue;
+            }
+            if let Some(slot) = seen.get_mut(bi) {
+                *slot = true;
+            }
+            let row = self.v.block(b);
+            for s in row.stmts.range() {
+                let kind = self.v.stmt(Stmt(s as u32)).kind;
+                self.mark_stmt_locals(kind, &mut live);
+            }
+            let term = self.v.terminator(b);
+            let kind = self.v.stmt(term).kind;
+            self.v.for_each_edge(&kind, |to, _edge| {
+                if work.iter().all(|&w| w != to) {
+                    work.push(to);
+                }
+            });
+        }
+        for (i, &held) in self.held.iter().enumerate() {
+            if let crate::Held::Slot(slot) = held
+                && !live.get(i).copied().unwrap_or(true)
+            {
+                self.b.slot_dead(slot);
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_place_local(&self, p: Place, out: &mut [bool]) {
+        let l = self.v.place(p).local.index();
+        if let Some(slot) = out.get_mut(l) {
+            *slot = true;
+        }
+    }
+
+    fn mark_operand_local(&self, o: blaze_body::Operand, out: &mut [bool]) {
+        if let blaze_body::Operand::Copy(p) | blaze_body::Operand::Move(p) = o {
+            self.mark_place_local(p, out);
+        }
+    }
+
+    fn mark_stmt_locals(&self, kind: StmtKind, out: &mut [bool]) {
+        match kind {
+            StmtKind::Assign { dest, value } => {
+                self.mark_place_local(dest, out);
+                match value {
+                    BodyValue::Use(o)
+                    | BodyValue::Unary { operand: o, .. }
+                    | BodyValue::Cast { operand: o, .. }
+                    | BodyValue::Repeat { operand: o, .. } => self.mark_operand_local(o, out),
+                    BodyValue::Borrow { place, .. } | BodyValue::RawAddr { place, .. } => self.mark_place_local(place, out),
+                    BodyValue::Binary { lhs, rhs, .. } | BodyValue::CheckedBinary { lhs, rhs, .. } => {
+                        self.mark_operand_local(lhs, out);
+                        self.mark_operand_local(rhs, out);
+                    }
+                    BodyValue::Aggregate { operands, .. } | BodyValue::FormatArgs { args: operands, .. } => {
+                        for o in self.v.ops(operands) {
+                            self.mark_operand_local(o, out);
+                        }
+                    }
+                    BodyValue::Len(place) | BodyValue::Discriminant(place) => self.mark_place_local(place, out),
+                    BodyValue::SizeOf(_)
+                    | BodyValue::AlignOf(_)
+                    | BodyValue::ThreadLocalAddr(_)
+                    | BodyValue::OffsetOf { .. } => {}
+                }
+            }
+            StmtKind::Do { operand, dest, .. } => {
+                self.mark_operand_local(operand, out);
+                self.mark_place_local(dest, out);
+            }
+            StmtKind::Call { callee, args, dest, .. } => {
+                if let Some(dest) = dest {
+                    self.mark_place_local(dest, out);
+                }
+                if let blaze_body::Callee::Value(o) = self.v.callee(callee) {
+                    self.mark_operand_local(o, out);
+                }
+                for o in self.v.ops(args) {
+                    self.mark_operand_local(o, out);
+                }
+            }
+            StmtKind::TailCall { callee, args } => {
+                if let blaze_body::Callee::Value(o) = self.v.callee(callee) {
+                    self.mark_operand_local(o, out);
+                }
+                for o in self.v.ops(args) {
+                    self.mark_operand_local(o, out);
+                }
+            }
+            StmtKind::InlineAsm { operands, .. } => {
+                for o in self.v.ops(operands) {
+                    self.mark_operand_local(o, out);
+                }
+            }
+            StmtKind::Switch { on, .. } | StmtKind::Assume(on) => self.mark_operand_local(on, out),
+            StmtKind::Assert { cond, msg, .. } => {
+                self.mark_operand_local(cond, out);
+                for o in self.v.ops(msg) {
+                    self.mark_operand_local(o, out);
+                }
+            }
+            StmtKind::Drop { place, .. } | StmtKind::SetDiscriminant { place, .. } | StmtKind::Deinit(place) => {
+                self.mark_place_local(place, out);
+            }
+            StmtKind::Return => {
+                if let Some(slot) = out.first_mut() {
+                    *slot = true;
+                }
+            }
+            StmtKind::StorageLive(_)
+            | StmtKind::StorageDead(_)
+            | StmtKind::Activate(_)
+            | StmtKind::FakeRead(_)
+            | StmtKind::Defer(_)
+            | StmtKind::Goto(_)
+            | StmtKind::Suspend { .. }
+            | StmtKind::Cancelled
+            | StmtKind::Unreachable
+            | StmtKind::Resume
+            | StmtKind::Terminate => {}
+        }
+    }
+
+    /// Completion return of a `.do` machine body: writes `_0` into `out` and returns
+    /// `(DO_STATUS_DONE, 0)` (the body's own drop/defer code already ran in the lowered rows).
+    pub(crate) fn do_machine_return(&mut self) -> Result<(), BuildError> {
+        let dco = self.do_co.ok_or_else(|| self.malformed("a `.do` machine return outside a machine body"))?;
+        let place = self.v.local_place(Local(0));
+        let (x, _) = self.operand(blaze_body::Operand::Move(place))?;
+        let lay = *self.lays.first().ok_or_else(|| self.malformed("a body without its return local"))?;
+        if !self.layouts.get(lay).is_zst() {
+            self.store_v(dco.out, 0, lay, x)?;
+        }
+        let done = self.b.iconst(Ty::I64, 1);
+        let zero = self.b.iconst(Ty::I64, 0);
+        self.b.ret(&[done, zero]);
+        Ok(())
+    }
+}
+
+/// Builds a `.do` machine body (`StmtKind::Do` suspension) into pre-split LIR and its
+/// `MachineShape`: signature `(state: ptr, answer: ptr, out: ptr) -> (i64, i64)`,
+/// `(DO_STATUS_ASK, point)` on suspension and `(DO_STATUS_DONE, 0)` on completion.
+pub fn build_do_machine_body<A: Allocator + Copy>(
+    body: Verified<'_>,
+    from: PTys<'_>,
+    owner: ItemKey,
+    subst: &mut Subst<'_, '_>,
+    adts: &dyn Adts,
+    grace_max_steps: u32,
+    alloc: A,
+) -> Result<(blaze_lir::Func<A>, blaze_lir::coroutine_machine::MachineShape), BuildError> {
+    let mut cx = Cx {
+        v: body,
+        from: crate::TySource::Borrowed(from),
+        item: owner,
+        abi: Abi::Rust,
+        track: Track::No,
+        subst: &mut *subst,
+        adts,
+        alloc,
+        b: Builder::new_in(PTR_BITS, alloc),
+        layouts: Layouts::new_in(alloc),
+        panic: adts.panic(),
+        co: None,
+        do_co: None,
+        tys: Vec::new_in(alloc),
+        lays: Vec::new_in(alloc),
+        held: Vec::new_in(alloc),
+        cur: Vec::new_in(alloc),
+        blocks: Vec::new_in(alloc),
+        exn: None,
+        ret: Pass::Ignore,
+        sret: None,
+        ref_params: Vec::new_in(alloc),
+        elided_out_moves: Vec::new_in(alloc),
+        refs: AllocVec::new_in(alloc),
+        ref_ids: Vec::new_in(alloc),
+        statics: AllocVec::new_in(alloc),
+        static_ids: Vec::new_in(alloc),
+        thread_locals: AllocVec::new_in(alloc),
+        tls_ids: Vec::new_in(alloc),
+        vtables: AllocVec::new_in(alloc),
+        vtable_ids: Vec::new_in(alloc),
+        stmt: None,
+    };
+    let (prefix_size, prefix_align) = cx.machine_frame()?;
+    cx.blocks()?;
+    // Create and begin the unresumed block last so its creation handle equals its
+    // begin-order block index (which finish uses for every block reference in Func).
+    let unresumed = cx.b.create_block(BlockKind::Normal);
+    cx.b.begin(unresumed);
+    cx.b.cancelled();
+    let points = cx.do_co.map_or(0, |d| d.points);
+    let grace = if grace_max_steps == 0 { points } else { grace_max_steps };
+    let func = cx.b.finish().map_err(|error| match error {
+        blaze_lir::BuildError::Verify(v) => BuildError::Lir(blaze_lir::BuildError::Verify(v)),
+        other => BuildError::Lir(other),
+    })?;
+    Ok((
+        func,
+        blaze_lir::coroutine_machine::MachineShape {
+            state_param: 0,
+            prefix_size,
+            prefix_align,
+            unresumed,
+            grace_max_steps: grace,
+        },
+    ))
+}
+
+/// Builds and splits a `.do` machine body into a verified zero-`Pin` machine.
+pub fn split_do_machine_body<A: Allocator + Copy>(
+    body: Verified<'_>,
+    from: PTys<'_>,
+    owner: ItemKey,
+    subst: &mut Subst<'_, '_>,
+    adts: &dyn Adts,
+    grace_max_steps: u32,
+    alloc: A,
+) -> Result<blaze_lir::coroutine_machine::MachineSplit<A>, DoMachineError> {
+    let (func, shape) = build_do_machine_body(body, from, owner, subst, adts, grace_max_steps, alloc)?;
+    let split = blaze_lir::coroutine_machine::split_machine(func.view(), shape, alloc)?;
+    Ok(split)
+}
+
+/// Builds and splits a `.do` machine body under a suspended-state byte `budget`.
+pub fn split_do_machine_body_bounded<A: Allocator + Copy>(
+    body: Verified<'_>,
+    from: PTys<'_>,
+    owner: ItemKey,
+    subst: &mut Subst<'_, '_>,
+    adts: &dyn Adts,
+    grace_max_steps: u32,
+    budget: blaze_lir::coroutine_machine::MachineBudget,
+    alloc: A,
+) -> Result<blaze_lir::coroutine_machine::MachineSplit<A>, DoMachineError> {
+    let (func, shape) = build_do_machine_body(body, from, owner, subst, adts, grace_max_steps, alloc)?;
+    let split = blaze_lir::coroutine_machine::split_machine_bounded(
+        func.view(),
+        shape,
+        budget,
+        blaze_lir::coroutine_machine::MachinePlant::None,
+        alloc,
+    )?;
+    Ok(split)
 }

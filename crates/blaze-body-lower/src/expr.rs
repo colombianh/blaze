@@ -33,7 +33,7 @@ use blaze_typeck::{
     Mutbl, PNode, PTy, PatId, Stmt, StmtId, UintTy, UnOp, UsingPassMode,
 };
 
-use crate::scope::Pending;
+use crate::scope::{Pending, ScopeMark};
 use crate::{At, BecomeShape, BodyFacts, Construct, Lower, LowerError, MOST_DEPTH};
 
 /// A lowered expression before it is used: a place and its type, or an operand and its type.
@@ -2914,7 +2914,7 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
         let cancel = self.b.new_block(BlockKind::Normal);
         self.b.terminate(StmtKind::Do { operand: op, dest, resume, cancel }, span);
         self.b.start(cancel);
-        self.emit_exit(0, span)?;
+        self.emit_exit(ScopeMark::all(), span)?;
         self.b.terminate(StmtKind::Cancelled, span);
         self.b.start(resume);
         Ok(())
@@ -2924,8 +2924,8 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
     /// the enclosing lexical scope.
     fn defer_into(&mut self, dest: Place, e: ExprId, body_expr: ExprId) -> Result<(), LowerError> {
         let span = self.span(e);
-        let at_sched = self.marks.last().map_or(0, |&m| m as usize);
-        self.defers.push((at_sched, body_expr));
+        let depth = self.block_depths.last().copied().unwrap_or(0);
+        self.defers.push((depth, body_expr));
         let ty = self.expr_ty(e)?;
         self.unit(dest, ty, At::Expr(e), span)
     }

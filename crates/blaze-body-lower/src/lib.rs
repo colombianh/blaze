@@ -58,7 +58,7 @@ pub use bundle::{BundleKeys, DefaultKeys, UnifiedBundle, lower_bundle};
 pub use closure::lower_closure;
 pub use coroutine::{AsyncBodyItems, lower_coroutine};
 
-use scope::{Entry, Pending, Target};
+use scope::{Entry, Pending, ScopeMark, Target};
 
 /// Most positions a type walk (`is_copy`, `needs_drop`) visits before it refuses by name.
 const MOST_POSITIONS: u32 = 4096;
@@ -426,7 +426,9 @@ pub(crate) struct Lower<'b, 'v, 'c, F, A: Allocator + Copy> {
     pub(crate) env_places: Vec<Place, A>,
     pub(crate) env_raw_places: Vec<Place, A>,
     /// Registered `defer { expr }` cleanups: `(sched_len_at_defer, body_expr)`.
-    pub(crate) defers: Vec<(usize, ExprId), A>,
+    pub(crate) defers: Vec<(u32, ExprId), A>,
+    /// Lexical block scopes' depths in `marks`, innermost last (for `defer` registration).
+    pub(crate) block_depths: Vec<u32, A>,
     /// Re-entrancy guard while emitting a `defer` body on scope exit.
     pub(crate) in_defer: bool,
     /// `format_args!` template metadata rows and serialized piece/use payload.
@@ -500,6 +502,7 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
             env_places: Vec::new_in(alloc),
             env_raw_places: Vec::new_in(alloc),
             defers: Vec::new_in(alloc),
+            block_depths: Vec::new_in(alloc),
             in_defer: false,
             fmt_templates: Vec::new_in(alloc),
             fmt_data: Vec::new_in(alloc),
@@ -619,7 +622,7 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
         self.lower_into(ret, root)?;
         let span = self.span(root);
         self.emit_ensures(span)?;
-        self.emit_exit(0, span)?;
+        self.emit_exit(ScopeMark::all(), span)?;
         self.b.terminate(StmtKind::Return, span);
         self.fill_cleanups(span);
         let range = range_of(self.body, root);

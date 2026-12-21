@@ -24,7 +24,7 @@ use blaze_own::Vec;
 use blaze_typeck::coroutine_id::async_ordinal;
 use blaze_typeck::{BodyView, CaptureKind, Checked, Expr, ExprId, List, Mutbl, PNode, PTy, PTys, Pat};
 
-use crate::scope::Entry;
+use crate::scope::{Entry, ScopeMark};
 use crate::{At, BodyFacts, Construct, DiscrInt, Lower, LowerError, MOST_POSITIONS};
 
 /// Library items needed to lower `.await` inside a coroutine body (`IntoFuture::into_future`
@@ -538,7 +538,7 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
             self.b.terminate(StmtKind::Suspend { resume: head, cancel }, span);
 
             self.b.start(cancel);
-            self.emit_exit(0, span)?;
+            self.emit_exit(ScopeMark::all(), span)?;
             self.b.terminate(StmtKind::Cancelled, span);
 
             self.sched.truncate(fut_mark);
@@ -568,7 +568,7 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
         // Cancel: dropped while suspended at this `.await` — drop `fut` first, then all enclosing
         // scopes and by-value upvars, and terminate with `Cancelled`.
         self.b.start(cancel);
-        self.emit_exit(0, span)?;
+        self.emit_exit(ScopeMark::all(), span)?;
         self.b.terminate(StmtKind::Cancelled, span);
 
         // Step 6: Ready — move/copy payload out of `Poll::Ready`, drop `fut`, and continue.

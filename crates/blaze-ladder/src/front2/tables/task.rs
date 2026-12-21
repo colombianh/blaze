@@ -1262,6 +1262,10 @@ pub struct BodyOut<'a> {
     /// The reads the body's recorder was offered and kept (recorder.rs [`ReadTally`](super::recorder::ReadTally)):
     /// the Bodies stage's reads line.
     pub read_tally: super::recorder::ReadTally,
+    /// The generic body kept in blaze-body's flat form (run.md R4), when clean.
+    pub kept: Option<AVec<'a, u8>>,
+    /// The drop-elaborated unified `BZIR01` record, when clean.
+    pub body_ir: Option<AVec<'a, u8>>,
 }
 
 /// A body task's answer by [`check_body_split`], in TWO allocators (rule 11: by lifetime): what
@@ -1293,6 +1297,10 @@ pub struct BodyChecked<'a, 'w> {
     pub work: WorkBytes,
     /// As [`BodyReads::typed`].
     pub typed: Option<AVec<'w, u8>>,
+    /// As [`BodyReads::kept`].
+    pub kept: Option<AVec<'w, u8>>,
+    /// As [`BodyReads::body_ir`].
+    pub body_ir: Option<AVec<'w, u8>>,
 }
 
 /// The bytes a body's check took in its `work` allocator, by kind, counted from the lists'
@@ -1378,8 +1386,8 @@ pub(super) enum Coverage {
 pub(super) fn check_body_in<'n, 'a>(tables: Tables<'_, 'n>, task: &Task, frame: &BodyFrame<'n>, make: &dyn Make<'a>, shared: SharedAlloc<'a>, coverage: Coverage) -> Result<BodyOut<'a>, TaskError> {
     let checked = check_split(tables, task, frame, make, shared.local(), shared, coverage)?;
     let done = checked.done_in(task, task.planned.name, shared);
-    let BodyChecked { made, bytes, reads, held, said, goal_hits, read_tally, .. } = checked;
-    Ok(BodyOut { done, made, bytes, reads, held, said, goal_hits, read_tally })
+    let BodyChecked { made, bytes, reads, held, said, goal_hits, read_tally, kept, body_ir, .. } = checked;
+    Ok(BodyOut { done, made, bytes, reads, held, said, goal_hits, read_tally, kept, body_ir })
 }
 
 /// The body `task` names and every local fn it reaches, checked over `tables` (module docs), in
@@ -1418,6 +1426,10 @@ pub struct BodyReads<'w> {
     /// for it. The run's census sums this flag over its bodies (the engine's Bodies stage, which
     /// reads `BodyReads`), so a tempo run says how many such gaps it has.
     pub typed_stalled: bool,
+    /// The generic body kept in blaze-body's flat form (run.md R4), from the borrow check.
+    pub kept: Option<AVec<'w, u8>>,
+    /// The drop-elaborated unified `BZIR01` record of the body, from the borrow check.
+    pub body_ir: Option<AVec<'w, u8>>,
     bytes: AVec<'w, u8>,
     held: AVec<'w, (TableRead, u128)>,
     goal_hits: AVec<'w, blaze_solve::share::GoalHit>,
@@ -1456,7 +1468,7 @@ pub fn check_body_item<'n, 'w>(
 
 /// The one check behind [`check_body`], [`check_body_in`] and [`check_body_split`].
 fn check_split<'n, 'a, 'w>(tables: Tables<'_, 'n>, task: &Task, frame: &BodyFrame<'n>, make: &dyn Make<'a>, work: Alloc<'w>, out: SharedAlloc<'a>, coverage: Coverage) -> Result<BodyChecked<'a, 'w>, TaskError> {
-    let BodyReads { out: digest, failed, findings, reads, bytes, held, said, goal_hits, read_tally, work: mut work_bytes, typed, .. } = record_body(tables, task, frame, work, coverage, true)?;
+    let BodyReads { out: digest, failed, findings, reads, bytes, held, said, goal_hits, read_tally, work: mut work_bytes, typed, kept, body_ir, .. } = record_body(tables, task, frame, work, coverage, true)?;
     let mut made = SVec::new_in(out);
     let mut cells = AVec::with_capacity_in(reads.len(), work);
     for read in &reads {
@@ -1467,7 +1479,7 @@ fn check_split<'n, 'a, 'w>(tables: Tables<'_, 'n>, task: &Task, frame: &BodyFram
     cells.sort_unstable_by_key(|pair| pair.0);
     cells.dedup_by_key(|pair| pair.0);
     work_bytes.cells = (cells.capacity() * core::mem::size_of::<(CellId, ContentId)>()) as u64;
-    Ok(BodyChecked { out: digest, failed, findings, cells, made, bytes, reads, held, said, goal_hits, read_tally, work: work_bytes, typed })
+    Ok(BodyChecked { out: digest, failed, findings, cells, made, bytes, reads, held, said, goal_hits, read_tally, work: work_bytes, typed, kept, body_ir })
 }
 
 fn record_body<'n, 'w>(tables: Tables<'_, 'n>, task: &Task, frame: &BodyFrame<'n>, work: Alloc<'w>, coverage: Coverage, sorted_report: bool) -> Result<BodyReads<'w>, TaskError> {
@@ -1644,6 +1656,8 @@ pub fn compare_asks<'n, 'w>(tables: Tables<'_, 'n>, task: &Task, frame: &BodyFra
         const_texts: AVec::new_in(frame.alloc),
         locals: AVec::new_in(work),
         typed: None,
+        kept: None,
+        body_ir: None,
         typed_stalled: false,
         bytes: AVec::new_in(work),
         held: AVec::new_in(work),
@@ -2203,6 +2217,8 @@ fn record_body_as<'n, 'w>(
         const_texts: done.const_texts,
         locals: done.locals,
         typed: done.typed,
+        kept: done.kept,
+        body_ir: done.body_ir,
         typed_stalled: done.typed_stalled,
         held: done.held,
         said: done.said,
@@ -2226,6 +2242,8 @@ struct CollectedBody<'w> {
     locals: AVec<'w, ItemKey>,
     typed: Option<AVec<'w, u8>>,
     typed_stalled: bool,
+    kept: Option<AVec<'w, u8>>,
+    body_ir: Option<AVec<'w, u8>>,
     held: AVec<'w, (TableRead, u128)>,
     said: AVec<'w, Said<'w>>,
     asked: blaze_ask::Counts,
@@ -2360,18 +2378,24 @@ fn collect_body_reads<'v, 'n, 'w>(
     // answer, of every root whose TYPES are clean ([`keeps_typed`]); a clean check the record
     // refused fails the task by name (rule 3).
     let root_reached = reached.iter_mut().find(|one| one.within.is_none());
-    let clean = root_reached.filter(|one| keeps_typed(&one.got.0));
-    let (typed, typed_stalled) = match clean.and_then(|one| one.got.0.typed.take()) {
-        Some(Ok(record)) => (Some(record), false),
-        // Its stalled goals were not all proved on their exact interiors (front2 stalled_goals.rs;
-        // proved ones keep the record, borrows.rs `check_borrows_in`, F18): a `TypedGap` for
-        // the run, counted (`typed_stalled`), never a failed task (D163).
-        Some(Err(blaze_typeck::checked_record::CheckedRecordError::NotClean { what: "stalled", .. })) => (None, true),
-        Some(Err(why)) => return Err(TaskError::Typed { body: name, why }),
-        None => (None, false),
+    let (typed, typed_stalled, kept, body_ir) = match root_reached {
+        Some(one) if keeps_typed(&one.got.0) => {
+            let (typed, kept, body_ir) = (one.got.0.typed.take(), one.got.0.kept.take(), one.got.0.body_ir.take());
+            let (typed, typed_stalled) = match typed {
+                Some(Ok(record)) => (Some(record), false),
+                // Its stalled goals were not all proved on their exact interiors (front2 stalled_goals.rs;
+                // proved ones keep the record, borrows.rs `check_borrows_in`, F18): a `TypedGap` for
+                // the run, counted (`typed_stalled`), never a failed task (D163).
+                Some(Err(blaze_typeck::checked_record::CheckedRecordError::NotClean { what: "stalled", .. })) => (None, true),
+                Some(Err(why)) => return Err(TaskError::Typed { body: name, why }),
+                None => (None, false),
+            };
+            (typed, typed_stalled, kept, body_ir)
+        }
+        _ => (None, false, None, None),
     };
     // `findings` summed over the root and its local fns (u32, saturating), as the row's.
-    Ok(CollectedBody { digest, failed, findings, bytes, const_texts, locals, typed, typed_stalled, held, said, asked, verdict_capacity, held_bytes, said_bytes })
+    Ok(CollectedBody { digest, failed, findings, bytes, const_texts, locals, typed, typed_stalled, kept, body_ir, held, said, asked, verdict_capacity, held_bytes, said_bytes })
 }
 
 /// Whether a root's checked record is kept (D163 R1, D197 root 1): when its TYPES are clean (no

@@ -55,6 +55,23 @@ pub(crate) enum Pending {
     Assign { block: Block, dest: Place, value: Operand, next: Block },
 }
 
+/// A scope's identity: its schedule cut for drops, and its depth in the open-scope stack
+/// (for matching lexical `defer` blocks even when nested scopes share a cut).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScopeMark {
+    pub(crate) cut: usize,
+    pub(crate) depth: u32,
+}
+
+impl ScopeMark {
+    pub(crate) fn all() -> ScopeMark {
+        ScopeMark { cut: 0, depth: 0 }
+    }
+    pub(crate) fn here(cut: usize, marks_len: usize) -> ScopeMark {
+        ScopeMark { cut, depth: marks_len as u32 }
+    }
+}
+
 /// An enclosing loop or labelled block: where `break` and `continue` go.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Target {
@@ -66,7 +83,7 @@ pub(crate) struct Target {
     /// Where a `break`'s value is written.
     pub(crate) dest: Place,
     /// The schedule's length when it was entered: a `break` drops everything above.
-    pub(crate) mark: usize,
+    pub(crate) mark: ScopeMark,
 }
 
 /// A binding made by a pattern and scheduled once its statement's temporaries are dropped.
@@ -80,16 +97,17 @@ pub(crate) struct Binding {
 
 impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
     /// Opens a scope; its mark is the schedule's length.
-    pub(crate) fn open(&mut self) -> usize {
+    pub(crate) fn open(&mut self) -> ScopeMark {
         let m = self.sched.len();
         self.marks.push(m as u32);
-        m
+        ScopeMark { cut: m, depth: (self.marks.len() - 1) as u32 }
     }
 
     /// Drops what the innermost scope holds, on the normal path, and closes it.
     pub(crate) fn close(&mut self, span: Span) -> Result<(), LowerError> {
         let Some(&m) = self.marks.last() else { return self.refuse(crate::Construct::Malformed, self.body.root) };
-        self.emit_exit(m as usize, span)?;
+        let mark = ScopeMark { cut: m as usize, depth: (self.marks.len() - 1) as u32 };
+        self.emit_exit(mark, span)?;
         self.pop_scope();
         Ok(())
     }
@@ -99,8 +117,9 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
     pub(crate) fn pop_scope(&mut self) {
         if let Some(m) = self.marks.pop() {
             let cut = m as usize;
+            let depth = self.marks.len() as u32;
             self.sched.truncate(cut);
-            while self.defers.last().is_some_and(|&(at, _)| at >= cut) {
+            while self.defers.last().is_some_and(|&(d, _)| d >= depth) {
                 self.defers.pop();
             }
         }
@@ -108,36 +127,35 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
 
     /// Runs registered `defer { expr }` blocks registered at or above schedule length `to`,
     /// in LIFO order, without removing them from `self.defers` (other exit paths may also run them).
-    pub(crate) fn emit_defers_from(&mut self, to: usize, span: Span) -> Result<(), LowerError> {
-        if self.in_defer || self.defers.is_empty() {
+    pub(crate) fn emit_defers_to(&mut self, min_depth: u32, span: Span) -> Result<(), LowerError> {
+        if self.defers.is_empty() {
             return Ok(());
         }
         let mut todo: Vec<ExprId, A> = Vec::new_in(self.alloc);
-        for &(at, expr) in self.defers.iter().rev() {
-            if at >= to {
+        for &(depth, expr) in self.defers.iter().rev() {
+            if depth >= min_depth {
                 todo.push(expr);
-            } else {
-                break;
             }
         }
         if todo.is_empty() {
             return Ok(());
         }
+        let prev = self.in_defer;
         self.in_defer = true;
         for expr in todo.iter().copied() {
             let m = self.open();
             let res = self.discard(expr);
-            if let Err(e) = res {
-                self.in_defer = false;
-                return Err(e);
-            }
-            if let Err(e) = self.emit_exit_raw(m, span) {
-                self.in_defer = false;
-                return Err(e);
-            }
+            let res = match res {
+                Ok(()) => self.emit_exit_raw(m.cut, span),
+                Err(e) => Err(e),
+            };
             self.pop_scope();
+            if let Err(e) = res {
+                self.in_defer = prev;
+                return Err(e);
+            }
         }
-        self.in_defer = false;
+        self.in_defer = prev;
         Ok(())
     }
 
@@ -223,9 +241,9 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
     /// above `to` run in LIFO order first, then each entry above `to`, last first, is dropped
     /// when its type needs drop (that drop unwinding to the chain below it), then its storage
     /// ended. The schedule is not changed.
-    pub(crate) fn emit_exit(&mut self, to: usize, span: Span) -> Result<(), LowerError> {
-        self.emit_defers_from(to, span)?;
-        self.emit_exit_raw(to, span)
+    pub(crate) fn emit_exit(&mut self, to: ScopeMark, span: Span) -> Result<(), LowerError> {
+        self.emit_defers_to(to.depth, span)?;
+        self.emit_exit_raw(to.cut, span)
     }
 
     fn emit_exit_raw(&mut self, to: usize, span: Span) -> Result<(), LowerError> {
@@ -249,13 +267,13 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
     /// The 2021 tail rule: the entries `sched[from..to]` (the block's own) are dropped and ended
     /// on the normal path, and the ones above `to` (its tail's temporaries) stay live in the
     /// enclosing scope.
-    pub(crate) fn exit_keeping_tail(&mut self, from: usize, to: usize, span: Span) -> Result<(), LowerError> {
-        self.emit_defers_from(from, span)?;
-        while self.defers.last().is_some_and(|&(at, _)| at >= from) {
+    pub(crate) fn exit_keeping_tail(&mut self, from: ScopeMark, to: usize, span: Span) -> Result<(), LowerError> {
+        self.emit_defers_to(from.depth, span)?;
+        while self.defers.last().is_some_and(|&(d, _)| d >= from.depth) {
             self.defers.pop();
         }
         let mut i = to;
-        while i > from {
+        while i > from.cut {
             i -= 1;
             let Some(&x) = self.sched.get(i) else { return self.refuse(crate::Construct::Malformed, self.body.root) };
             if x.drops && !x.unwind_only {
@@ -268,10 +286,10 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
                 self.b.push(StmtKind::StorageDead(x.local), span);
             }
         }
-        for _ in from..to {
-            self.sched.remove_shift(from);
+        for _ in from.cut..to {
+            self.sched.remove_shift(from.cut);
         }
-        self.invalidate_from(from);
+        self.invalidate_from(from.cut);
         Ok(())
     }
 

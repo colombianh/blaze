@@ -2832,7 +2832,7 @@ fn map_layout_error(error: blaze_build::layout::LayoutError) -> blaze_build::Bui
     }
 }
 
-fn map_body_build_error(owner: tc::ItemKey, err: blaze_body_build::BuildError) -> blaze_build::BuildError {
+pub(crate) fn map_body_build_error(owner: tc::ItemKey, err: blaze_body_build::BuildError) -> blaze_build::BuildError {
     match err {
         blaze_body_build::BuildError::NoAbi { item } => blaze_build::BuildError::NoAbi { item },
         blaze_body_build::BuildError::Facts { error, .. } => error,

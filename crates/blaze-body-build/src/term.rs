@@ -74,7 +74,9 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
             StmtKind::Goto(to) => self.goto(to),
             StmtKind::Switch { on, cases, otherwise } => self.switch(on, cases, otherwise),
             StmtKind::Return => {
-                if self.co.is_some() {
+                if self.do_co.is_some() {
+                    self.do_machine_return()
+                } else if self.co.is_some() {
                     self.coroutine_return()
                 } else {
                     self.ret()
@@ -123,6 +125,10 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
         if self.co.is_some() {
             return self.coroutine_cancelled();
         }
+        if self.do_co.is_some() {
+            self.b.cancelled();
+            return Ok(());
+        }
         let has_do = (0..self.v.stmts())
             .any(|s| matches!(self.v.stmt(blaze_body::Stmt(s)).kind, StmtKind::Do { .. }));
         if has_do {
@@ -151,6 +157,9 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
         resume: BodyBlock,
         cancel: BodyBlock,
     ) -> Result<(), BuildError> {
+        if self.do_co.is_some() {
+            return self.do_machine_suspend(operand, dest, resume, cancel);
+        }
         let (req_val, req_ty) = self.operand(operand)?;
         let req_lay = self.layout(req_ty)?;
         if !self.layouts.get(req_lay).is_zst() {
@@ -240,6 +249,44 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
         self.write(dest, reply, dest_lay)?;
         if let Some(slot) = reply_slot {
             self.b.slot_dead(slot);
+        }
+        self.goto(resume)
+    }
+
+    /// `StmtKind::Do` inside a `.do` zero-`Pin` machine body: stores the request into the
+    /// answer pointer, suspends with `(DO_STATUS_ASK, point)`, and on resume loads the answer
+    /// into `dest`.
+    fn do_machine_suspend(
+        &mut self,
+        operand: Operand,
+        dest: Place,
+        resume: BodyBlock,
+        cancel: BodyBlock,
+    ) -> Result<(), BuildError> {
+        let (req_val, req_ty) = self.operand(operand)?;
+        let req_lay = self.layout(req_ty)?;
+        let mut dco = self.do_co.ok_or_else(|| self.malformed("a `.do` machine suspension outside a machine body"))?;
+        if !self.layouts.get(req_lay).is_zst() {
+            self.store_v(dco.answer, 0, req_lay, req_val)?;
+        }
+        let point = dco.points;
+        dco.points = point
+            .checked_add(1)
+            .ok_or_else(|| self.malformed("a `.do` machine with more suspend points than a `u32` counts"))?;
+        self.do_co = Some(dco);
+        self.machine_kill_dead_slots(resume, cancel)?;
+        let resume_bridge = self.b.create_block(BlockKind::Normal);
+        let cancel_bridge = self.b.create_block(BlockKind::Normal);
+        let ask = self.b.iconst(Ty::I64, 0);
+        let point_val = self.b.iconst(Ty::I64, u128::from(point));
+        self.b.suspend(point, resume_bridge, cancel_bridge, &[ask, point_val]);
+        self.b.begin(cancel_bridge);
+        self.goto(cancel)?;
+        self.b.begin(resume_bridge);
+        let dest_lay = self.dest_layout(dest)?;
+        if !self.layouts.get(dest_lay).is_zst() {
+            let ans = self.load_at(dco.answer, 0, dest_lay)?;
+            self.write(dest, ans, dest_lay)?;
         }
         self.goto(resume)
     }

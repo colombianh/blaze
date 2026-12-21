@@ -192,6 +192,11 @@ pub struct BodyVerdict<'a> {
     /// for a clean check the record refused, by name. Whether it is kept is the caller's (after
     /// a clean verdict, borrows included).
     pub typed: Option<Result<AVec<'a, u8>, blaze_typeck::checked_record::CheckedRecordError>>,
+    /// The generic body kept in blaze-body's flat form with its portable table (run.md R4),
+    /// lowered by the borrow check when the body checked clean.
+    pub kept: Option<AVec<'a, u8>>,
+    /// The drop-elaborated unified `BZIR01` record of the body, when the borrow check kept it.
+    pub body_ir: Option<AVec<'a, u8>>,
 }
 
 impl BodyVerdict<'_> {
@@ -704,7 +709,7 @@ impl<'n, S: BodySource<'n>> ProjectWorld<'n, S> {
         // leave the body before's to be counted again.
         self.store.goal_hits.clear();
         let mut verdict =
-            BodyVerdict { diagnostics: AVec::new_in(alloc), findings: AVec::new_in(alloc), undecided: AVec::new_in(alloc), gaps: AVec::new_in(alloc), refused: None, reads: None, facts: Ok(BodyReads::not_checked(alloc)), typed: None };
+            BodyVerdict { diagnostics: AVec::new_in(alloc), findings: AVec::new_in(alloc), undecided: AVec::new_in(alloc), gaps: AVec::new_in(alloc), refused: None, reads: None, facts: Ok(BodyReads::not_checked(alloc)), typed: None, kept: None, body_ir: None };
         let prepared = self.prepared;
         let mut r = Records {
             names: self.front.names,
@@ -2181,6 +2186,308 @@ pub(super) fn lower_effect_ir_root<'n, 'a, S: NamesSource<'n>>(
         Some(expr) => blaze_body_lower::lower_closure(&view, done, &keep, expr, alloc),
     }
     .map_err(EffectLowerError::Lower)
+}
+
+/// The kept record and unified `BZIR01` record of a clean body, lowered once from the
+/// borrow check's `view`, `done`, and gathered `flow` facts (the caller is
+/// `borrows.rs::borrows_of`). Both are `None` when team body-lower/elaboration refuses a
+/// construct; the check verdict stays clean (persistence is best-effort until D119 closes).
+pub(super) fn persist_body<'n, 'a, S: NamesSource<'n>, F: blaze_flow_lower::Facts>(
+    r: &Records<'_, 'n, S>,
+    body: &Body<'n>,
+    view: &blaze_typeck::BodyView<'_>,
+    done: &blaze_typeck::Checked<'_>,
+    flow: &F,
+    alloc: Alloc<'a>,
+) -> (Option<AVec<'a, u8>>, Option<AVec<'a, u8>>) {
+    use blaze_typeck::{ExprId, PatId};
+    let lview = body.lowered.view();
+    let t = &body.typeck;
+    let done_tys = done.types.view();
+    let deref_fns = [
+        r.index.lang("deref").and_then(|lib| r.keys.filed_member(checker_of(lib), MemberKind::Fn, "deref")),
+        r.index.lang("deref_mut").and_then(|lib| r.keys.filed_member(checker_of(lib), MemberKind::Fn, "deref_mut")),
+    ];
+    let index_fns = [
+        r.index.lang("index").and_then(|lib| r.keys.filed_member(checker_of(lib), MemberKind::Fn, "index")),
+        r.index.lang("index_mut").and_then(|lib| r.keys.filed_member(checker_of(lib), MemberKind::Fn, "index_mut")),
+    ];
+    let fn_trait_methods = [
+        r.index.lang("fn_once").and_then(|lib| r.keys.filed_member(checker_of(lib), MemberKind::Fn, "call_once")),
+        r.index.lang("fn_mut").and_then(|lib| r.keys.filed_member(checker_of(lib), MemberKind::Fn, "call_mut")),
+        r.index.lang("fn").and_then(|lib| r.keys.filed_member(checker_of(lib), MemberKind::Fn, "call")),
+    ];
+    let mut ints: AVec<'a, (ExprId, u128)> = AVec::new_in(alloc);
+    let mut floats: AVec<'a, (ExprId, u128)> = AVec::new_in(alloc);
+    let mut chars: AVec<'a, (ExprId, u32)> = AVec::new_in(alloc);
+    let mut owned_strs: AVec<'a, (ExprId, std::vec::Vec<u8, Alloc<'a>>)> = AVec::new_in(alloc);
+    for (e, x) in t.exprs.iter().enumerate() {
+        let blaze_typeck::Expr::Lit(lit) = x else { continue };
+        let id = ExprId(e as u32);
+        let Some(text) = lview.expr_range(id).ok().and_then(|rg| lview.text_at(rg).ok()) else { continue };
+        match lit {
+            blaze_typeck::Lit::Int(_) => {
+                if let Some(v) = crate::front_words::int_value(text) {
+                    ints.push((id, v));
+                }
+            }
+            blaze_typeck::Lit::Char => {
+                if let Some(v) = crate::front_words::int_value(text).and_then(|n| u32::try_from(n).ok()) {
+                    chars.push((id, v));
+                }
+            }
+            blaze_typeck::Lit::Float(_) => {
+                if let Some(&ty) = done.expr_ty.get(e)
+                    && let Some(bits) = parse_effect_float(text, ty, done_tys, alloc)
+                {
+                    floats.push((id, bits));
+                }
+            }
+            blaze_typeck::Lit::Str | blaze_typeck::Lit::ByteStr(_) | blaze_typeck::Lit::CStr => {
+                if let Some(bytes) = crate::front_words::string_bytes(text, alloc) {
+                    owned_strs.push((id, bytes));
+                }
+            }
+            blaze_typeck::Lit::Bool(_) => {}
+        }
+    }
+    let mut int_pats: AVec<'a, (PatId, u128)> = AVec::new_in(alloc);
+    let mut float_pats: AVec<'a, (PatId, u128)> = AVec::new_in(alloc);
+    let mut owned_str_pats: AVec<'a, (PatId, std::vec::Vec<u8, Alloc<'a>>)> = AVec::new_in(alloc);
+    for (p, x) in t.pats.iter().enumerate() {
+        let (blaze_typeck::Pat::Lit(lit) | blaze_typeck::Pat::NegLit(lit)) = x else { continue };
+        let id = PatId(p as u32);
+        let Some(text) = lview.pat_range(id).ok().and_then(|rg| lview.text_at(rg).ok()) else { continue };
+        match lit {
+            blaze_typeck::Lit::Int(_) | blaze_typeck::Lit::Char => {
+                if let Some(v) = crate::front_words::int_value(text) {
+                    int_pats.push((id, v));
+                }
+            }
+            blaze_typeck::Lit::Float(_) => {
+                let mag = text.trim().trim_start_matches('-').trim();
+                if let Some(&ty) = done.pat_ty.get(p)
+                    && let Some(bits) = parse_effect_float(mag, ty, done_tys, alloc)
+                {
+                    float_pats.push((id, bits));
+                }
+            }
+            blaze_typeck::Lit::Str | blaze_typeck::Lit::ByteStr(_) => {
+                if let Some(bytes) = crate::front_words::string_bytes(text, alloc) {
+                    owned_str_pats.push((id, bytes));
+                }
+            }
+            blaze_typeck::Lit::CStr | blaze_typeck::Lit::Bool(_) => {}
+        }
+    }
+    let mut strs: AVec<'a, (ExprId, &[u8])> = AVec::with_capacity_in(owned_strs.len(), alloc);
+    for (id, bytes) in owned_strs.iter() {
+        strs.push((*id, bytes.as_slice()));
+    }
+    let mut str_pats: AVec<'a, (PatId, &[u8])> = AVec::with_capacity_in(owned_str_pats.len(), alloc);
+    for (id, bytes) in owned_str_pats.iter() {
+        str_pats.push((*id, bytes.as_slice()));
+    }
+    let mut enum_adts: AVec<'a, blaze_typeck::ItemKey> = AVec::new_in(alloc);
+    for &ty in done.expr_ty.iter().chain(done.pat_ty.iter()) {
+        if let Some(blaze_typeck::PNode::Adt(adt, _)) = done_tys.get(ty).copied() {
+            enum_adts.push(adt);
+        }
+    }
+    for &def in done.pat_defs.column::<1>().iter().chain(done.expr_defs.column::<1>().iter()) {
+        match def {
+            blaze_typeck::Def::Adt(adt) | blaze_typeck::Def::Ctor { adt, .. } => enum_adts.push(adt),
+            _ => {}
+        }
+    }
+    enum_adts.sort_unstable();
+    enum_adts.dedup();
+    let mut discrs: AVec<'a, ((blaze_typeck::ItemKey, u32), blaze_body_lower::Discr)> = AVec::new_in(alloc);
+    for &adt in enum_adts.iter() {
+        if let Some(row) = r.store.adts.get(&adt)
+            && row.kind == blaze_typeck::AdtKind::Enum
+        {
+            for v in 0..row.variants.len() {
+                discrs.push(((adt, v as u32), adt_discr_for(row, v)));
+            }
+        }
+    }
+    discrs.sort_unstable_by_key(|&(k, _)| k);
+    let mut trait_items: AVec<'a, blaze_typeck::ItemKey> = AVec::new_in(alloc);
+    for &k in done.callees.column::<1>() {
+        if let Some(super::keys::Origin::Member { container, kind: MemberKind::Fn, .. }) = r.keys.origin(k)
+            && let Some(container_lib) = r.keys.library_in(r.names, *container)
+            && matches!(r.names.detail_of(container_lib), Some(blaze_surface::ItemDetail::Trait))
+        {
+            trait_items.push(k);
+        }
+    }
+    trait_items.sort_unstable();
+    trait_items.dedup();
+    let mut closure_kinds: AVec<'a, ((blaze_typeck::ItemKey, u32), blaze_typeck::ClosureKind)> = AVec::new_in(alloc);
+    for (ord, &kind) in done.closures.column::<1>().iter().enumerate() {
+        closure_kinds.push(((body.owner, ord as u32), kind));
+    }
+    let values = super::tables::task::KeepValues {
+        ints: &ints,
+        floats: &floats,
+        chars: &chars,
+        strs: &strs,
+        int_pats: &int_pats,
+        float_pats: &float_pats,
+        str_pats: &str_pats,
+        discrs: &discrs,
+        trait_items: &trait_items,
+        deref_fns,
+        index_fns,
+        fn_trait_methods,
+        closure_kinds: &closure_kinds,
+        pointer_bits: 64,
+        param_tys: r.store.fns.get(&body.owner).map_or(&[][..], |head| head.inputs.as_slice()),
+        param_ty_table: r.store.tys.view(),
+    };
+    let keep = super::tables::task::KeepFacts { flow, values };
+    let kept = super::tables::task::keep_checked(view, done, &keep, alloc).ok();
+    let body_ir = (|| -> Option<AVec<'a, u8>> {
+        let kept_bytes = kept.as_ref()?;
+        let record = blaze_body::kept::open(kept_bytes.as_slice(), alloc).ok()?;
+        let verified = record.verified();
+        let tys = record.tys();
+        let proj = blaze_body_flow::project(verified, alloc).ok()?;
+        let raw = proj.drop_kinds(alloc).ok()?;
+        let mut drop_states: AVec<'a, (blaze_body::Stmt, blaze_body_drops::MoveInitState)> = AVec::with_capacity_in(raw.len(), alloc);
+        for &(stmt, kind) in raw.iter() {
+            let st = match kind {
+                blaze_flow::DropKind::Static => blaze_body_drops::MoveInitState::Init,
+                blaze_flow::DropKind::Nothing => blaze_body_drops::MoveInitState::Uninit,
+                blaze_flow::DropKind::Flag => blaze_body_drops::MoveInitState::Maybe,
+                blaze_flow::DropKind::Open => return None,
+            };
+            drop_states.push((stmt, st));
+        }
+        drop_states.sort_unstable_by_key(|&(s, _)| s.0);
+        let mut found_bool: Option<blaze_typeck::PTy> = None;
+        for (idx, n) in tys.nodes().enumerate() {
+            if *n == blaze_typeck::PNode::Bool
+                && let Ok(idx_u32) = u32::try_from(idx)
+            {
+                found_bool = Some(blaze_typeck::PTy(idx_u32));
+                break;
+            }
+        }
+        if found_bool.is_none()
+            && let Some(base) = verified.body().ty_base()
+        {
+            for off in 0..verified.own_tys() {
+                let t = blaze_typeck::PTy(base.saturating_add(off));
+                if matches!(verified.own_ty(t), Ok(Some(blaze_typeck::PNode::Bool))) {
+                    found_bool = Some(t);
+                    break;
+                }
+            }
+        }
+        let bool_ty = found_bool.unwrap_or(blaze_typeck::PTy(0));
+        let manually_drop = r.index.lang("manually_drop").map(checker_of);
+        let owned_box = r.index.lang("owned_box").map(checker_of);
+        let needs_drop = |ty: blaze_typeck::PTy| -> blaze_body_drops::NeedsDrop {
+            fn classify<'x, F: blaze_flow_lower::Facts>(
+                verified: blaze_body::Verified<'x>,
+                tys: blaze_typeck::PTys<'x>,
+                ty: blaze_typeck::PTy,
+                flow: &F,
+                manually_drop: Option<blaze_typeck::ItemKey>,
+                owned_box: Option<blaze_typeck::ItemKey>,
+                depth: u32,
+            ) -> blaze_body_drops::NeedsDrop {
+                use blaze_body_drops::NeedsDrop;
+                use blaze_typeck::PNode;
+                if depth > 32 {
+                    return NeedsDrop::Yes;
+                }
+                let Ok(node) = verified.body().ty(&tys, ty) else { return NeedsDrop::Yes };
+                match node {
+                    PNode::Bool
+                    | PNode::Char
+                    | PNode::Int(_)
+                    | PNode::Uint(_)
+                    | PNode::Float(_)
+                    | PNode::Never
+                    | PNode::Ref(..)
+                    | PNode::Ptr(..)
+                    | PNode::FnDef(..)
+                    | PNode::FnPtr(..)
+                    | PNode::Str => NeedsDrop::No,
+                    PNode::Param(_) | PNode::Alias { .. } | PNode::Opaque(..) | PNode::ConstParam(_) => NeedsDrop::Generic,
+                    PNode::Tuple(l) => {
+                        let Ok(entries) = verified.body().ty_list(&tys, l) else { return NeedsDrop::Yes };
+                        let mut generic = false;
+                        for sub in entries.iter() {
+                            match classify(verified, tys, sub, flow, manually_drop, owned_box, depth + 1) {
+                                NeedsDrop::Yes => return NeedsDrop::Yes,
+                                NeedsDrop::Generic => generic = true,
+                                NeedsDrop::No => {}
+                            }
+                        }
+                        if generic { NeedsDrop::Generic } else { NeedsDrop::No }
+                    }
+                    PNode::Array(elem, _) | PNode::Slice(elem) => classify(verified, tys, elem, flow, manually_drop, owned_box, depth + 1),
+                    PNode::Adt(k, args) => {
+                        if manually_drop == Some(k) {
+                            return NeedsDrop::No;
+                        }
+                        if owned_box == Some(k) {
+                            return NeedsDrop::Yes;
+                        }
+                        let Some(f) = blaze_flow_lower::fact_or_none(flow.adt(k)) else { return NeedsDrop::Yes };
+                        if f.union {
+                            return NeedsDrop::No;
+                        }
+                        if f.drop_impl {
+                            return NeedsDrop::Yes;
+                        }
+                        if args.len > 0
+                            && let Ok(entries) = verified.body().ty_list(&tys, args)
+                        {
+                            for a in entries.iter() {
+                                if matches!(classify(verified, tys, a, flow, manually_drop, owned_box, depth + 1), NeedsDrop::Generic | NeedsDrop::Yes) {
+                                    return NeedsDrop::Generic;
+                                }
+                            }
+                        }
+                        if f.needs_drop { NeedsDrop::Yes } else { NeedsDrop::No }
+                    }
+                    _ => NeedsDrop::Yes,
+                }
+            }
+            classify(verified, tys, ty, flow, manually_drop, owned_box, 0)
+        };
+        let project_ty = |ty: blaze_typeck::PTy, proj: blaze_body::Proj| -> Option<blaze_typeck::PTy> {
+            use blaze_body::Proj;
+            use blaze_typeck::PNode;
+            let node = verified.body().ty(&tys, ty).ok()?;
+            match (proj, node) {
+                (Proj::Deref, PNode::Ref(_, inner) | PNode::Ptr(_, inner)) => Some(inner),
+                (Proj::DerefBox, PNode::Adt(_, args)) => verified.body().ty_list(&tys, args).ok()?.iter().next(),
+                (Proj::Index(_) | Proj::ConstIndex { .. }, PNode::Array(elem, _) | PNode::Slice(elem)) => Some(elem),
+                (Proj::Subslice { .. }, PNode::Slice(_)) => Some(ty),
+                (Proj::Downcast(_), _) => Some(ty),
+                _ => None,
+            }
+        };
+        super::borrows::lower_and_encode_bzir01(
+            view,
+            done,
+            &keep,
+            &blaze_body_lower::DefaultKeys,
+            drop_states.as_slice(),
+            bool_ty,
+            needs_drop,
+            project_ty,
+            alloc,
+        )
+        .ok()
+    })();
+    (kept, body_ir)
 }
 
 fn ensure_effect_item<'n, S: NamesSource<'n>>(r: &mut Records<'_, 'n, S>, key: blaze_typeck::ItemKey) {

@@ -3624,8 +3624,8 @@ fn build_lir_phase<'f, P: FrontEnd>(
         let first = work.ground.view().list(instance.args).map_err(malformed)?.first().copied();
         let of = first.and_then(|t| blaze_build::closure_of(work.ground.view(), t));
         let which = crate::fn_shim::callable_method(&adts, instance.item).map_err(shim_refused)?;
-        match (of, which) {
-            (Some(of), Some(which)) => Some((of, which)),
+        match (of, which, first) {
+            (Some(of), Some(which), Some(ty)) => Some((of, which, ty)),
             _ => return Err(callee_refusal(program, name(), instance.args, instance, crate::callee_shown::CalleeGap::NotOwnInstance, work.ground.view())),
         }
     };
@@ -3640,7 +3640,7 @@ fn build_lir_phase<'f, P: FrontEnd>(
             Some(s) => s.item.map_or(List::EMPTY, |(_, fn_args)| fn_args),
             None => match coroutine {
                 Some((of, _)) => of.owner_args,
-                None => closure.map_or(instance.args, |(of, _)| of.owner_args),
+                None => closure.map_or(instance.args, |(of, _, _)| of.owner_args),
             },
         }
     };
@@ -3718,36 +3718,40 @@ fn build_lir_phase<'f, P: FrontEnd>(
     } else {
         let mut subst = Subst { args: &args, ground: &mut work.ground, scratch: fn_alloc };
         let g = fn_alloc;
+        let map_body = |e: blaze_body_build::BuildError| crate::front2::drop_with::map_body_build_error(function.key, e);
         let made = if let Some(s) = shim {
             match s.item {
-                Some(_) => blaze_build::build_fn_shim(s.callee, s.tuple, s.which, Some(&program.sig(i)), &mut subst, &adts, g),
-                None => blaze_build::build_fn_shim(s.callee, s.tuple, s.which, None, &mut subst, &adts, g),
+                Some(_) => blaze_body_build::build_fn_shim(s.callee, s.tuple, s.which, Some(&program.sig(i)), &mut subst, &adts, g),
+                None => blaze_body_build::build_fn_shim(s.callee, s.tuple, s.which, None, &mut subst, &adts, g),
             }
+            .map_err(map_body)
         } else if vtable_shim.is_some() || reify.is_some() || test_report.is_some() || builtin_clone.is_some() || builtin_from.is_some() || builtin_fn_ptr.is_some() {
-            if let Some(plan) = vtable_shim {
+            let r: Result<blaze_build::Built<Alloc<'f>>, BuildError> = if let Some(plan) = vtable_shim {
                 let sig = plan.needs_sig.then(|| program.sig(i));
-                blaze_build::build_vtable_shim(plan.target, sig.as_ref(), &mut subst, &adts, g)
+                blaze_body_build::build_vtable_shim(plan.target, sig.as_ref(), &mut subst, &adts, g).map_err(map_body)
             } else if let Some(target) = reify {
-                blaze_build::build_reify_shim(target.item, &program.sig(i), &mut subst, &adts, g)
+                blaze_body_build::build_reify_shim(target.item, &program.sig(i), &mut subst, &adts, g).map_err(map_body)
             } else if let Some(test_item) = test_report {
                 let report_fn =crate::run::run_fact(program.termination_report())?.ok_or(BuildError::NoLangFn { expr: None, name: "termination::report" });
                 report_fn.and_then(|report_fn| {
                     let report_row =blaze_build::fact_or_error(program.fn_index(report_fn))?.ok_or(BuildError::NoAbi { item: report_fn })?;
-                    blaze_build::build_test_report_shim(test_item, &program.sig(i), report_fn, &program.sig(report_row), &mut subst, &adts, g)
+                    blaze_body_build::build_test_report_shim(test_item, &program.sig(i), report_fn, &program.sig(report_row), &mut subst, &adts, g)
+                        .map_err(map_body)
                 })
             } else if let Some(made) = builtin_clone {
-                blaze_build::build_builtin_clone(made.clone, made.bytes, &mut subst, &adts, g)
+                blaze_body_build::build_builtin_clone(made.clone, made.bytes, &mut subst, &adts, g).map_err(map_body)
             } else if let Some(made) = builtin_from {
-                blaze_build::build_builtin_from(made.from, &mut subst, &adts, g)
+                blaze_body_build::build_builtin_from(made.from, &mut subst, &adts, g).map_err(map_body)
             } else if let Some(made) = builtin_fn_ptr {
-                blaze_build::build_builtin_fn_ptr(made.item, &program.sig(i), &mut subst, &adts, g)
+                blaze_body_build::build_builtin_fn_ptr(made.item, &program.sig(i), &mut subst, &adts, g).map_err(map_body)
             } else {
                 Err(BuildError::Malformed { what: "unreachable builtin row" })
-            }
+            };
+            r
         } else if let Some(variant) = ctor_row {
-            blaze_build::build_ctor_fn(function.key, variant, &program.sig(i), &mut subst, &adts, g)
-        } else if let Some((view, done)) = view.as_ref() {
-            if let Some((of, which)) = closure {
+            blaze_body_build::build_ctor_fn(function.key, variant, &program.sig(i), &mut subst, &adts, g).map_err(map_body)
+        } else if let Some((_view, done)) = view.as_ref() {
+            if let Some((of, which, closure_ty)) = closure {
                 let is_own_closure_body = done
                     .closures
                     .column::<1>()
@@ -3760,50 +3764,17 @@ fn build_lir_phase<'f, P: FrontEnd>(
                                 | (blaze_typeck::ClosureKind::FnOnce, blaze_build::FnTrait::FnOnce)
                         )
                     });
-                let dw_built = if is_own_closure_body {
-                    crate::front2::drop_with::build_drop_with_body_if_needed(
-                        program,
-                        i,
-                        function.key,
-                        Some(of.ordinal),
-                        view,
-                        done,
-                        bodies.checked,
-                        &mut subst,
-                        &adts,
-                        fn_alloc,
-                        g,
-                    )
+                if is_own_closure_body {
+                    crate::front2::body_build::build_closure_body(program, i, of.ordinal, of.owner, done, bodies.checked, &mut subst, &adts, fn_alloc, fn_alloc)
                 } else {
-                    Ok(None)
-                };
-                match dw_built {
-                    Ok(Some(built)) => Ok(built),
-                    Ok(None) => blaze_build::build_closure(view, done, of.ordinal, which, &program.sig(i), &mut subst, &adts, g),
-                    Err(e) => Err(e),
+                    blaze_body_build::build_closure_shim(closure_ty, which, &mut subst, &adts, g).map_err(map_body)
                 }
             } else if Some(function.key) == crate::run::run_fact(program.fn_lang(FnLang::DropInPlace))? {
-                blaze_build::build_drop_glue(view, done, &program.sig(i), &mut subst, &adts, g)
-            } else if blaze_build::has_do_exprs(view) {
-                build_do_machine_instance(view, done, &program.sig(i), function.text, &mut subst, &adts, g)
+                blaze_body_build::build_drop_glue(&mut subst, &adts, g).map_err(map_body)
+            } else if blaze_build::has_do_exprs(_view) {
+                build_do_machine_instance(program, i, done, bodies.checked, function.text, &mut subst, &adts, g)
             } else {
-                match crate::front2::drop_with::build_drop_with_body_if_needed(
-                    program,
-                    i,
-                    function.key,
-                    None,
-                    view,
-                    done,
-                    bodies.checked,
-                    &mut subst,
-                    &adts,
-                    fn_alloc,
-                    g,
-                ) {
-                    Ok(Some(built)) => Ok(built),
-                    Ok(None) => blaze_build::build(view, done, &program.sig(i), &mut subst, &adts, g),
-                    Err(e) => Err(e),
-                }
+                crate::front2::body_build::build_fn_body(program, i, done, bodies.checked, &mut subst, &adts, fn_alloc, fn_alloc)
             }
         } else {
             Err(BuildError::Malformed { what: "a row with no body built as other than a ctor or its shim" })
@@ -3855,25 +3826,26 @@ fn parse_max_state_bytes_budget(text: &str) -> blaze_lir::coroutine_machine::Mac
     blaze_lir::coroutine_machine::MachineBudget::UNBOUNDED
 }
 
-/// Lowers a `.do` workflow function (`blaze_build::has_do_exprs(view)`) through
-/// [`blaze_build::split_do_machine_body_bounded`] into a verified zero-`Pin` machine `step`
-/// entry (`(state: ptr, answer: ptr, out: ptr) -> (DO_STATUS_ASK | DO_STATUS_DONE, point)`),
-/// verifying both `step` and `on_cancel` plus `zero_pin_proven` before handing the built LIR to
-/// Phase 2 emission.
-fn build_do_machine_instance<'a>(
-    view: &blaze_typeck::BodyView<'_>,
-    checked: &Checked<'_>,
-    sig: &blaze_typeck::FnSig<'_>,
+/// Lowers a `.do` workflow function through the one body lowering into
+/// `blaze_body_build::split_do_machine_body_bounded`: a verified zero-`Pin` machine `step`
+/// entry (`(state: ptr, answer: ptr, out: ptr) -> (DO_STATUS_ASK | DO_STATUS_DONE, point)`).
+fn build_do_machine_instance<'a, P: FrontEnd>(
+    program: &P,
+    fn_index: usize,
+    done: &Checked<'_>,
+    checked: &[Option<Checked<'static>>],
     text: &str,
     subst: &mut Subst<'_, '_>,
     adts: &dyn Adts,
     alloc: Alloc<'a>,
 ) -> Result<blaze_build::Built<Alloc<'a>>, BuildError> {
     let budget = parse_max_state_bytes_budget(text);
-    let split = blaze_build::split_do_machine_body_bounded(
-        view,
+    let split = crate::front2::do_machine::split_do_machine_body_bounded(
+        program,
+        fn_index,
+        done,
         checked,
-        sig,
+        &program.sig(fn_index),
         subst,
         adts,
         0,
@@ -3881,21 +3853,23 @@ fn build_do_machine_instance<'a>(
         alloc,
     )
     .map_err(|err| match err {
-        blaze_build::DoMachineError::Build(e) => e,
-        blaze_build::DoMachineError::Machine(blaze_lir::coroutine_machine::MachineError::Inner(ce)) => {
+        blaze_body_build::DoMachineError::Build(e) => {
+            crate::front2::drop_with::map_body_build_error(program.function(fn_index).key, e)
+        }
+        blaze_body_build::DoMachineError::Machine(blaze_lir::coroutine_machine::MachineError::Inner(ce)) => {
             BuildError::Coroutine(ce)
         }
-        blaze_build::DoMachineError::Machine(
+        blaze_body_build::DoMachineError::Machine(
             blaze_lir::coroutine_machine::MachineError::LocalSlotAddrAcrossSuspend { .. },
         ) => BuildError::Malformed {
             what: "a `.do` machine body keeps a local slot address live across a suspension point (violates zero-Pin Machine ABI)",
         },
-        blaze_build::DoMachineError::Machine(
+        blaze_body_build::DoMachineError::Machine(
             blaze_lir::coroutine_machine::MachineError::StateSizeExceeded { .. },
         ) => BuildError::Malformed {
             what: "a `.do` machine's suspended state exceeds its `#[blaze::max_state_bytes]` budget",
         },
-        blaze_build::DoMachineError::Machine(
+        blaze_body_build::DoMachineError::Machine(
             blaze_lir::coroutine_machine::MachineError::UnreachableResume { .. },
         ) => BuildError::Malformed {
             what: "a `.do` machine suspend point has an unreachable resume block",
@@ -3910,7 +3884,7 @@ fn build_do_machine_instance<'a>(
     let func = blaze_lir::VerifiedFunc::new(split.step).map_err(BuildError::Verify)?;
     if !func.view().refs.is_empty() {
         return Err(BuildError::Unsupported {
-            expr: view.root,
+            expr: blaze_typeck::ExprId(0),
             what: "a `.do` machine body with external function/static references in `make_one`",
         });
     }

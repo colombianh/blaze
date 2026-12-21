@@ -59,7 +59,9 @@ mod const_drop;
 pub mod consts;
 pub(crate) mod coroutine_needs;
 pub mod coroutine_recipes;
+pub(crate) mod body_build;
 pub(crate) mod body_drop;
+pub(crate) mod do_machine;
 pub(crate) mod coroutines;
 pub mod drop_with;
 pub mod dyn_ty;
@@ -288,10 +290,8 @@ mod do_defer_run_tests {
     //! `blaze-lir::coroutine_machine` / in-process execution).
 
     use blaze_build::layout::{LayoutFacts, Missing, ReprAttrs, ValidRange};
-    use blaze_build::{
-        Abi, Adts, BuildError, DoMachineError, OverflowChecks, Panic, Subst, UbChecks, build_do_machine_body,
-        has_do_exprs, split_do_machine_body, split_do_machine_body_bounded,
-    };
+    use blaze_build::{Abi, Adts, BuildError, OverflowChecks, Panic, Subst, UbChecks, has_do_exprs};
+    use crate::front2::do_machine::{DoMachineError, build_do_machine_body, split_do_machine_body, split_do_machine_body_bounded};
     use blaze_lir::Op;
     use blaze_lir::coroutine::Saved;
     use blaze_lir::coroutine_machine::{
@@ -656,7 +656,7 @@ pub extern "C" fn main() -> i32 {
         // 3. Lower real parsed/lowered/typechecked body to pre-split LIR with 2 `Op::Suspend`s.
         let mut ground = PortableTys::new_in(alloc);
         let mut subst = Subst { args: &[], ground: &mut ground, scratch: alloc };
-        let (pre_func, shape) = build_do_machine_body(&view, wf_checked, &sig, &mut subst, &adts, 2, alloc)
+        let (pre_func, shape) = build_do_machine_body(&program, wf_idx, wf_checked, &checked, &sig, &mut subst, &adts, 2, alloc)
             .unwrap_or_else(|e| panic!("build_do_machine_body failed: {e}"));
         blaze_lir::verify(pre_func.view()).expect("pre-split `.do` body must verify");
         let suspend_count = (0..pre_func.view().len()).filter(|&i| pre_func.view().op(i) == Op::Suspend).count();
@@ -667,7 +667,7 @@ pub extern "C" fn main() -> i32 {
         // 4. Split via `split_do_machine_body`: prove zero-`Pin` and exact state transition graph.
         let mut ground2 = PortableTys::new_in(alloc);
         let mut subst2 = Subst { args: &[], ground: &mut ground2, scratch: alloc };
-        let split = split_do_machine_body(&view, wf_checked, &sig, &mut subst2, &adts, 2, alloc)
+        let split = split_do_machine_body(&program, wf_idx, wf_checked, &checked, &sig, &mut subst2, &adts, 2, alloc)
             .unwrap_or_else(|e| panic!("split_do_machine_body failed: {e}"));
         assert!(split.graph.zero_pin_proven, "`.do` machine must prove zero_pin_proven");
         assert_eq!(split.graph.points, 2);
@@ -951,8 +951,10 @@ pub extern "C" fn main() -> i32 {
         let mut ground_unbounded = PortableTys::new_in(alloc);
         let mut subst_unbounded = Subst { args: &[], ground: &mut ground_unbounded, scratch: alloc };
         let unbounded = split_do_machine_body_bounded(
-            &wf_view,
+            &program,
+            wf_idx,
             wf_checked,
+            &checked,
             &wf_sig,
             &mut subst_unbounded,
             &adts,
@@ -961,6 +963,7 @@ pub extern "C" fn main() -> i32 {
             alloc,
         )
         .unwrap_or_else(|e| panic!("unbounded split_do_machine_body_bounded failed: {e}"));
+
         let state_size = unbounded.layout.size;
         assert!(state_size > 0, "suspended state must have non-zero size");
         assert!(unbounded.graph.zero_pin_proven);
@@ -969,8 +972,10 @@ pub extern "C" fn main() -> i32 {
         let mut ground_exact = PortableTys::new_in(alloc);
         let mut subst_exact = Subst { args: &[], ground: &mut ground_exact, scratch: alloc };
         let exact = split_do_machine_body_bounded(
-            &wf_view,
+            &program,
+            wf_idx,
             wf_checked,
+            &checked,
             &wf_sig,
             &mut subst_exact,
             &adts,
@@ -986,8 +991,10 @@ pub extern "C" fn main() -> i32 {
         let mut ground_tight = PortableTys::new_in(alloc);
         let mut subst_tight = Subst { args: &[], ground: &mut ground_tight, scratch: alloc };
         let err = split_do_machine_body_bounded(
-            &wf_view,
+            &program,
+            wf_idx,
             wf_checked,
+            &checked,
             &wf_sig,
             &mut subst_tight,
             &adts,
@@ -1055,7 +1062,7 @@ pub extern "C" fn main() -> i32 {
         // 1. Build pre-split LIR and confirm 2 suspend points and bounded grace_max_steps == 2.
         let mut ground_pre = PortableTys::new_in(alloc);
         let mut subst_pre = Subst { args: &[], ground: &mut ground_pre, scratch: alloc };
-        let (pre_func, shape) = build_do_machine_body(&view, wf_checked, &sig, &mut subst_pre, &adts, 2, alloc)
+        let (pre_func, shape) = build_do_machine_body(&program, wf_idx, wf_checked, &checked, &sig, &mut subst_pre, &adts, 2, alloc)
             .unwrap_or_else(|e| panic!("build_do_machine_body failed: {e}"));
         blaze_lir::verify(pre_func.view()).expect("pre-split deferred `.do` body must verify");
         let suspend_count = (0..pre_func.view().len()).filter(|&i| pre_func.view().op(i) == Op::Suspend).count();
@@ -1067,8 +1074,10 @@ pub extern "C" fn main() -> i32 {
         let mut ground_split = PortableTys::new_in(alloc);
         let mut subst_split = Subst { args: &[], ground: &mut ground_split, scratch: alloc };
         let split = split_do_machine_body_bounded(
-            &view,
+            &program,
+            wf_idx,
             wf_checked,
+            &checked,
             &sig,
             &mut subst_split,
             &adts,
@@ -1310,8 +1319,10 @@ pub extern "C" fn main() -> i32 {
         let mut ground = PortableTys::new_in(alloc);
         let mut subst = Subst { args: &[], ground: &mut ground, scratch: alloc };
         let split = split_do_machine_body_bounded(
-            &do_view,
+            &program,
+            do_idx,
             do_checked,
+            &checked,
             &do_sig,
             &mut subst,
             &adts,

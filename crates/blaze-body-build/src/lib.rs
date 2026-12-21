@@ -49,7 +49,7 @@ mod shims;
 mod term;
 mod value;
 
-pub use coroutine::{CoroutinePlan, build_coroutine};
+pub use coroutine::{CoroutinePlan, DoMachineError, build_coroutine, build_do_machine_body, split_do_machine_body, split_do_machine_body_bounded};
 pub use shims::{
     build_builtin_clone, build_builtin_fn_ptr, build_builtin_from, build_closure_shim, build_ctor_fn, build_drop_glue,
     build_fn_shim, build_reify_shim, build_test_report_shim, build_vtable_shim,
@@ -240,6 +240,8 @@ pub(crate) struct Cx<'a, 'g, 't, A: Allocator + Copy> {
     pub(crate) panic: Panic,
     /// Coroutine build state (`Some` only inside [`build_coroutine`]).
     pub(crate) co: Option<coroutine::Co>,
+    /// `.do` machine build state (`Some` only inside [`build_do_machine_body`]).
+    pub(crate) do_co: Option<coroutine::DoCo>,
     /// By local: its ground type, its layout and how it is held.
     pub(crate) tys: Vec<PTy, A>,
     pub(crate) lays: Vec<LayoutId, A>,
@@ -362,6 +364,7 @@ fn build_with_abi<A: Allocator + Copy>(
         layouts: Layouts::new_in(alloc),
         panic: adts.panic(),
         co: None,
+        do_co: None,
         tys: Vec::new_in(alloc),
         lays: Vec::new_in(alloc),
         held: Vec::new_in(alloc),
