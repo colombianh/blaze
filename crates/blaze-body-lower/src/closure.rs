@@ -54,9 +54,34 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
     /// Projects captured environment field `f` in the enclosing frame, returning `(place, place_ty)`.
     pub(crate) fn project_env_field(&mut self, f: EnvField, e: ExprId) -> Result<(Place, PTy), LowerError> {
         let at = At::Expr(e);
-        let mut place = self.bound(f.base, e)?;
-        let mut ty = self.local_ty(f.base)?;
-        for i in 0..f.len {
+        // The base binding is a local/parameter of this body or a whole-binding capture (bound
+        // directly). In a closure body whose own environment captured projected places, the
+        // base is not bound: find the outer environment field covering `f`'s place and project
+        // the remaining steps from it (a closure inside a closure, e.g. a `filter` predicate
+        // inside an `Option::filter` closure).
+        let (mut place, mut ty, first) = match self.bound(f.base, e) {
+            Ok(place) => (place, self.local_ty(f.base)?, 0),
+            Err(_) => {
+                let mut hit = None;
+                for (j, &ef) in self.env_fields.iter().enumerate() {
+                    if ef.base != f.base || ef.len > f.len {
+                        continue;
+                    }
+                    let prefix = (0..ef.len).all(|i| match (ef.proj(self.ck, i), f.proj(self.ck, i)) {
+                        (Some((a, _)), Some((b, _))) => a == b,
+                        _ => false,
+                    });
+                    if prefix {
+                        let vt = ef.place_ty(self.ck).ok_or_else(|| self.error_at(Construct::Malformed, at))?;
+                        let place = *self.env_places.get(j).ok_or_else(|| self.error_at(Construct::Malformed, at))?;
+                        hit = Some((place, vt, ef.len));
+                        break;
+                    }
+                }
+                hit.ok_or_else(|| self.error_at(Construct::Malformed, at))?
+            }
+        };
+        for i in first..f.len {
             let Some((proj, next_ty)) = f.proj(self.ck, i) else {
                 return self.refuse(Construct::Malformed, e);
             };

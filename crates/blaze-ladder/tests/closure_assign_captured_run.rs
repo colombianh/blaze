@@ -201,6 +201,28 @@ pub extern \"C\" fn main() -> i32 {
     assert_eq!(got, Ok(10), "captured `*id` survives return and stack clobber");
 }
 
+/// Companion: a closure nested inside another closure captures the same projected field
+/// through the outer closure's environment (Places captures the field `l.max`, not `l`).
+#[test]
+fn nested_closure_capturing_projected_field_of_outer_closure_runs() {
+    let got = run("
+struct Limit {
+    max: u64,
+}
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    let l = Limit { max: 10 };
+    let outer = |x: u64| {
+        let inner = |y: u64| y <= l.max;
+        if inner(x) { 1 } else { 0 }
+    };
+    outer(5) + outer(11)
+}
+");
+    assert_eq!(got, Ok(1), "inner closure sees the outer closure's captured field");
+}
+
 /// Companion: a returned non-`move` closure reading through a WIDE shared reference (`&'a [u8]`)
 /// and a closure capturing the unsized tail field of a DST struct (`core::array::iter::PolymorphicIter::next`).
 #[test]
