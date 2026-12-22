@@ -43,7 +43,9 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
     /// `blaze-typeck::env_fields`, supporting both whole-binding and projected place captures).
     pub(crate) fn env_fields_of(&self, c: ExprId) -> Vec<EnvField, A> {
         let mut out = Vec::new_in(self.alloc);
-        for f in self.ck.env_fields(c) {
+        // The build's environment layout is the capture-place strategy (layout.rs
+        // `BuildEnv = Places`); the body lowering must project the same fields.
+        for f in self.ck.env_fields_by::<blaze_typeck::Places>(c) {
             out.push(f);
         }
         out
