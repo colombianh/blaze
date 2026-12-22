@@ -2486,6 +2486,7 @@ pub(super) fn persist_body<'n, 'a, S: NamesSource<'n>, F: blaze_body_lower::Fact
             alloc,
         )
         .ok()
+        .filter(|bytes| blaze_body::unified::open(bytes).is_ok())
     })();
     (kept, body_ir)
 }

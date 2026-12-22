@@ -226,6 +226,13 @@ pub fn lower_bundle<A: Allocator + Copy, F: BodyFacts, K: BundleKeys>(
                     if cl.emit_exit(ScopeMark::all(), cspan).is_ok() {
                         cl.b.terminate(blaze_body::StmtKind::Return, cspan);
                         cl.fill_cleanups(cspan);
+                        // An inline const block is a sub-body of its own: its `format_args!`
+                        // templates live in its own BodyRoot tables (the same move `Lower::finish`
+                        // makes), or `unified::open` refuses its StmtKind::FormatArgs row with
+                        // table FmtTemplates out of range.
+                        let templates = core::mem::replace(&mut cl.fmt_templates, Vec::new_in(alloc));
+                        let data = core::mem::replace(&mut cl.fmt_data, Vec::new_in(alloc));
+                        cl.b.set_fmt_tables(&templates, &data);
                         if let Ok(cbody) = cl.b.finish() {
                             let body_idx = u32::try_from(sub_bodies.len()).unwrap_or(u32::MAX);
                             sub_bodies.push(cbody);
