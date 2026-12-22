@@ -47,7 +47,8 @@ probes are `crates/blaze-real/extensions/b_comptime_*.rs` and `b_reflect.rs`.
 ## Phase 1: `core::mem::type_info`
 
 Built: blaze's const evaluator answers the nightly's reflection intrinsics as rustc's const
-eval does (`crates/blaze-consteval/src/machine.rs`, tests in `src/tests/type_id.rs`), against the
+eval does (`crates/blaze-body-eval/src/eval.rs`, tests in
+`crates/blaze-body-eval/src/fixture_tests/type_id.rs`), against the
 pinned library and coretests (`library/coretests/tests/mem/type_info.rs`). A field's `TypeId`
 is the id of `FieldRepresentingType<Base, VARIANT, FIELD>`, as rustc makes it, and a tuple's
 `TypeKind` is `Tuple` (rustc ICEs on it at the pinned nightly).

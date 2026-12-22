@@ -131,8 +131,8 @@ fixed words 0 to 2. The cost of the finer form is one pass over the checked body
 
 ## Closures and the Fn traits
 
-Built in crates/blaze-build/src/closure.rs, a child module of walk.rs (tests in
-`crates/blaze-build/src/tests/closures.rs`):
+Built in `crates/blaze-body-build/src/shims.rs` (`run_closure_shim`), with closure facts in
+`crates/blaze-build/src/layout.rs` (tests in `crates/blaze-body-build/src/tests.rs`):
 
 - ENVIRONMENT: a tuple with one field per capture in the checker's order: `&T` for `ByRef`,
   `&mut T` for `ByMutRef`, `T` for `ByValue`; zero-sized when nothing is captured; its drop glue

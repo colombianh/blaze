@@ -4,7 +4,7 @@ summary: Code generation on the item layer (D97, amended by D98 and D100, built 
 date: 2026-11-15
 phase: partial
 built: [crates/blaze-tier, crates/blaze-emit, crates/blaze-rung-tiers, crates/blaze-lir/src/eval.rs, crates/blaze-run/src/offer.rs, crates/blaze-launch-rt/src/sample.rs, crates/blaze-lir/src/loop_entry.rs, crates/blaze-code/src/unwind.rs, crates/blaze-body, crates/blaze-body-lower, crates/blaze-body-flow, crates/blaze-body-drops, crates/blaze-body-eval, crates/blaze-body-build]
-switches: [crates/blaze-build/src/walk.rs -> crates/blaze-body-build, crates/blaze-build/src/walk.rs -> crates/blaze-body-drops, crates/blaze-build/src/walk.rs -> crates/blaze-body-lower, crates/blaze-consteval/src/machine -> crates/blaze-body-eval, crates/blaze-flow-lower -> crates/blaze-body-flow, crates/blaze-flow-lower -> crates/blaze-body-lower]
+switches: [crates/blaze-flow-lower -> crates/blaze-body-flow, crates/blaze-flow-lower -> crates/blaze-body-lower]
 ---
 # Backend: code generation and the one lowering
 

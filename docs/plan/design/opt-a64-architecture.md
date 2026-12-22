@@ -1,6 +1,6 @@
 ---
 status: current
-summary: V3 Optimizer (`opt`) AArch64 compiler architecture — destination-passing lowering (walk.rs), unified MemorySSA (memssa.rs), pure-SSA typed SoA Machine IR (MFunc/misel/mopt/msched/mra/mencode/mfmt replacing deleted 9,523-line u32-disassembling mach_a64.rs), whole-program Zero-ABI (InternalFast 15-GPR/16-FP args + ColdPreserveAll + bottom-up Tarjan SCC IPRA), PGO branch-entropy if-conversion, and local Mach-O N_SECT function symbols.
+summary: V3 Optimizer (`opt`) AArch64 compiler architecture — destination-passing lowering (blaze-body-build), unified MemorySSA (memssa.rs), pure-SSA typed SoA Machine IR (MFunc/misel/mopt/msched/mra/mencode/mfmt replacing deleted 9,523-line u32-disassembling mach_a64.rs), whole-program Zero-ABI (InternalFast 15-GPR/16-FP args + ColdPreserveAll + bottom-up Tarjan SCC IPRA), PGO branch-entropy if-conversion, and local Mach-O N_SECT function symbols.
 date: 2026-11-26
 ---
 # V3 Optimizer (`opt`) AArch64 Compiler Architecture
@@ -9,7 +9,7 @@ date: 2026-11-26
 
 All four V3 architectural pillars are built, wired end-to-end, and verified on Apple Silicon (`aarch64-apple-darwin`) and `blaze-zstd`, replacing legacy u32-disassembling `mach_a64.rs` (`-9,523` lines deleted) and duplicated `memopt.rs` passes (`-2,314` lines deleted):
 
-1. **Guaranteed RVO Destination-Passing Lowering (`crates/blaze-build/src/walk.rs`)**:
+1. **Guaranteed RVO Destination-Passing Lowering (`crates/blaze-body-build`)**:
    - Fresh uninitialized `Stmt::Let` bindings (`Pat::Bind { by_ref: false }`, `!let_owns_parts`, `Repr::Agg` with `size > 0`, exact `expr_repr == local_repr`) pass the local's slot directly into `[c; N]` (`Repeat`) and `Copy`/no-drop aggregate constructors, eliminating `temp -> local` `Op::Memcpy` and stack-frame bloat at the source.
    - Soundness invariant: never passes an existing local for `Assign` (`x = [x[0]; 64]`) or for drop-bearing partial aggregate initializers that could panic mid-construction.
 

@@ -87,7 +87,6 @@ a file under `crates/` that names SipHash, `DefaultHasher`, `RandomState`, `FxHa
 | `crates/blaze-hash/` | foldhash under one fixed seed; SipHash-1-3 under a drawn key for keys an attacker picks; the key's own first word for keys that are hashes | probe | in memory only; the map compares the key |
 | `crates/blaze-std/src/lib.rs` | the above, re-exported | names | |
 | `crates/blaze-bstd-convert/src/catalog.rs` | `FxHasher` | names | rewrite catalog naming `rustc_hash::FxHasher` for migration to `bstd::hash::FixedHasher` |
-| `crates/blaze-build/src/walk/unwind_share.rs` | FNV-1a, 64 bits | probe | in-memory open-addressed `CleanupShare` slot hash (`step_key_hash`); full `StepKey` compared after |
 | `crates/blaze-cert/src/cic_solver.rs` | FNV-1a, 64 bits | probe | in-memory proof certificate summary fingerprint over theorem name and `.export` bytes |
 | `crates/blaze-cert/src/coind_cegis.rs` | FNV-1a, 64 bits | probe | in-memory open-addressed `ObsEquivPool` observational-equivalence probe hash; full signature vector compared after |
 | `crates/blaze-flow/src/cert.rs` | FNV-1a, 64 bits | probe | in-memory `FlowSafetyWitness` bitset summary fingerprint (`compute_witness_hash`) |

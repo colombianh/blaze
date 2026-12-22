@@ -174,10 +174,10 @@ align, tag_offset, tag_ty, points, fields }`.
 - Proof (coroutine_tests.rs): random bodies run directly and as the machine, every schedule,
   traces equal; planted `SlotLeftOut`, `NoReloadOnCancel`, `TagAfterReturn`, `ResumeNext`.
 
-## The builder (crates/blaze-build/src/coroutine.rs)
+## The builder (crates/blaze-body-build/src/coroutine.rs)
 
-Tests: `crates/blaze-build/src/tests/coroutines.rs` and `crates/blaze-build/src/tests/coroutines_emit.rs`
-(filter `coroutines`, aarch64).
+Tests: `crates/blaze-body-build/src/tests.rs` (filter `coroutine`, aarch64) and
+`crates/blaze-build/src/tests/coroutine_id_agree.rs`.
 
 - **Identity**: the owner, the ORDINAL among the owner body's `Expr::AsyncBlock`s in expression
   order, and the owner's arguments: a closure's scheme. The ground form is
