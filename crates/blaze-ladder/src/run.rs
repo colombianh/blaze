@@ -623,7 +623,7 @@ impl ClosureTable {
 /// fact (`MissingRecord`: the lazy program's `discriminant` / `repr` / `valid_range` noted
 /// its head). A front end that noted nothing makes nothing, and `e` is the refusal.
 fn build_error_asks_again(error: &BuildError) -> bool {
-    matches!(error, BuildError::Unmade(_) | BuildError::Select(blaze_typeck::ResolveError::Missing(_)) | BuildError::NoAdt { .. } | BuildError::MissingRecord { .. })
+    matches!(error, BuildError::Unmade(_) | BuildError::Select(blaze_typeck::ResolveError::Missing(_)) | BuildError::NoAdt { .. } | BuildError::MissingRecord { .. } | BuildError::Keep { retryable: true })
 }
 
 fn layout_refusal_asks_again(why: &blaze_build::layout::Refusal) -> bool {

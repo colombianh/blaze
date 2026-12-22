@@ -408,8 +408,10 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
         for (i, u_idx) in order.enumerate() {
             let trait_ = uses[u_idx].1;
             let o = arg_ops[u_idx];
-            let (val_ref, val_ty) = self.operand(o)?;
-            let g_ref = self.ground(val_ty)?;
+            // `operand` answers the operand's ground type already (the frame holds every
+            // local's type in the ground table); grounding it again would read a ground-table
+            // handle as a body handle.
+            let (val_ref, g_ref) = self.operand(o)?;
             let ref_lay = self.layout(g_ref)?;
             let rl = *self.layouts.get(ref_lay);
             if rl.pair.is_some() || !rl.scalar.is_some_and(|s| s.prim == Prim::Ptr) {

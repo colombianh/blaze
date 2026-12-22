@@ -11,8 +11,23 @@ use crate::front2::drop_with::map_body_build_error;
 use crate::front2::tables::task::{keep_frontend_body, keep_frontend_closure_body};
 use crate::seam::FrontEnd;
 
+fn keep_refused(e: blaze_body_lower::KeepError) -> BuildError {
+    match e {
+        blaze_body_lower::KeepError::Lower(lower) => lower_refused(lower),
+        blaze_body_lower::KeepError::Kept(_) => BuildError::Keep { retryable: false },
+    }
+}
+
+fn lower_refused(e: blaze_body_lower::LowerError) -> BuildError {
+    let retryable = matches!(
+        e.construct,
+        blaze_body_lower::Construct::Malformed | blaze_body_lower::Construct::Unmade(_)
+    );
+    BuildError::Keep { retryable }
+}
+
 fn keep_failed() -> BuildError {
-    BuildError::Malformed { what: "the one lowering refused a construct for the kept body" }
+    BuildError::Keep { retryable: false }
 }
 
 fn elaborate_kept<'a, P: FrontEnd>(
@@ -60,8 +75,8 @@ pub(crate) fn build_fn_body<'a, P: FrontEnd, A: core::alloc::Allocator + Copy>(
     out_alloc: A,
 ) -> Result<Built<A>, BuildError> {
     let owner = program.function(fn_index).key;
-    let bytes = keep_frontend_body(program, fn_index, done, checked, alloc).map_err(|_| keep_failed())?;
-    let kept = blaze_body::kept::open(&bytes, alloc).map_err(|_| keep_failed())?;
+    let bytes = keep_frontend_body(program, fn_index, done, checked, alloc).map_err(keep_refused)?;
+    let kept = blaze_body::kept::open(&bytes, alloc).map_err(|_| BuildError::Keep { retryable: false })?;
     let tys = kept.tys();
     let elab = elaborate_kept(program, fn_index, &kept, done, alloc)?;
     let verified = blaze_body::verify(&elab).map_err(|_| BuildError::Malformed {
@@ -83,8 +98,8 @@ pub(crate) fn build_closure_body<'a, P: FrontEnd, A: core::alloc::Allocator + Co
     alloc: Alloc<'a>,
     out_alloc: A,
 ) -> Result<Built<A>, BuildError> {
-    let bytes = keep_frontend_closure_body(program, fn_index, ordinal, done, checked, alloc).map_err(|_| keep_failed())?;
-    let kept = blaze_body::kept::open(&bytes, alloc).map_err(|_| keep_failed())?;
+    let bytes = keep_frontend_closure_body(program, fn_index, ordinal, done, checked, alloc).map_err(keep_refused)?;
+    let kept = blaze_body::kept::open(&bytes, alloc).map_err(|_| BuildError::Keep { retryable: false })?;
     let tys = kept.tys();
     let elab = elaborate_kept(program, fn_index, &kept, done, alloc)?;
     let verified = blaze_body::verify(&elab).map_err(|_| BuildError::Malformed {
@@ -148,7 +163,7 @@ pub(crate) fn build_coroutine_body<'a, P: FrontEnd, A: core::alloc::Allocator + 
         checked,
         alloc,
     };
-    let lowered = blaze_body_lower::lower_coroutine(&view, done, &facts, block, alloc).map_err(|_| keep_failed())?;
+    let lowered = blaze_body_lower::lower_coroutine(&view, done, &facts, block, alloc).map_err(lower_refused)?;
     let verified = blaze_body::verify(&lowered).map_err(|_| BuildError::Malformed {
         what: "lowered coroutine body failed verify",
     })?;

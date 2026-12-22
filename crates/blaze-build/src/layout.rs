@@ -1796,14 +1796,22 @@ impl<A: Allocator + Clone> Layouts<A> {
         match node {
             PNode::Tuple(l) | PNode::Record(_, l) | PNode::Union(l) => out.extend_from_slice(view.list(l).map_err(|_| Refusal::Malformed("a list past the ground table"))?),
             PNode::Array(e, _) | PNode::Slice(e) | PNode::Pat(e, _) => out.push(e),
-            // A closure (codegen.md, "Closures and the Fn traits"): a struct of one field, its
-            // environment, a fact of its identity grounded at the owner's arguments.
+            // A closure (codegen.md, "Closures and the Fn traits"): a struct with one field per
+            // capture, the fields of its environment tuple, a fact of its identity grounded at
+            // the owner's arguments. (The body projects a capture as field j of the closure, and
+            // the aggregate writes operand j into field j.)
             PNode::Closure { owner, ordinal, args: l } => {
                 let facts = cx.facts;
                 let c = facts.closure(owner, ordinal).ok_or(Refusal::NoClosure { owner, ordinal })?;
                 let mut args: blaze_own::AVec<'_, PTy> = blaze_own::AVec::new_in(cx.scratch);
                 args.extend_from_slice(view.list(l).map_err(|_| Refusal::Malformed("a list past the ground table"))?);
-                out.push(ground(c.types, c.env, &args, cx.ground, cx.scratch, facts).map_err(Refusal::Ground)?);
+                let env = ground(c.types, c.env, &args, cx.ground, cx.scratch, facts).map_err(Refusal::Ground)?;
+                let env_view = cx.ground.view();
+                let PNode::Tuple(el) = env_view.node(env).map_err(|_| Refusal::Malformed("a closure's environment past the ground table"))? else {
+                    return Err(Refusal::Malformed("a closure's environment that is not a tuple"));
+                };
+                let fields = env_view.list(el).map_err(|_| Refusal::Malformed("a closure environment's fields past the ground table"))?;
+                out.extend_from_slice(fields);
             }
             // A coroutine's state (coroutine.rs): its upvars' tuple first, a fact of its
             // identity grounded at the owner's arguments; the rest is the pass's (`compute`).

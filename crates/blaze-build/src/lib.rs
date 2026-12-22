@@ -1046,6 +1046,10 @@ pub enum BuildError {
     UnsupportedSig { what: &'static str },
     /// The body or its record is not one the checker makes (a bad index, a missing type).
     Malformed { what: &'static str },
+    /// The one body lowering refused the kept body (blaze-ladder front2/body_build.rs).
+    /// `retryable`: the lowering asked a lazy front end for a fact it has not made yet; the
+    /// driver fills it (`make_asked`) and asks the step again.
+    Keep { retryable: bool },
     /// The check had diagnostics: a body with type errors is not built.
     Diagnostics { count: u32 },
     /// [`Adts`] gave no value for this literal expression.
@@ -1286,6 +1290,7 @@ impl fmt::Display for BuildError {
             }
             BuildError::UnsupportedSig { what } => write!(f, "the signature: {what} is not built to LIR yet"),
             BuildError::Malformed { what } => write!(f, "a malformed body or record: {what}"),
+            BuildError::Keep { .. } => write!(f, "a malformed body or record: the one lowering refused a construct for the kept body"),
             BuildError::Diagnostics { count } => write!(f, "the body has {count} type errors"),
             BuildError::NoLiteralValue { expr } => {
                 write!(f, "expression {}: the build's `Adts` gave no value for this literal", expr.0)

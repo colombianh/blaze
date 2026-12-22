@@ -7759,6 +7759,11 @@ mod ask_progress_tests {
         };
         assert!(!asks_again(&non_retryable));
         assert_eq!(ask_key(&non_retryable), None);
+
+        let retry_keep = BuildError::Keep { retryable: true };
+        assert!(build_error_asks_again(&retry_keep));
+        assert_eq!(build_error_ask_key(&retry_keep), None);
+        assert!(!build_error_asks_again(&BuildError::Keep { retryable: false }));
     }
 
     #[test]

@@ -169,6 +169,17 @@ impl<'a, P: crate::seam::FrontEnd> FlowDropFacts<'a, P> {
                                                     break;
                                                 }
                                             }
+                                            if found.is_none()
+                                                && let Some(base) = body.body().ty_base()
+                                            {
+                                                for i in 0..body.own_tys() {
+                                                    let t = blaze_typeck::PTy(base + i);
+                                                    if matches!(body.body().own_ty(t), Ok(Some(n)) if n == other) {
+                                                        found = Some(t);
+                                                        break;
+                                                    }
+                                                }
+                                            }
                                             found
                                         }
                                     };

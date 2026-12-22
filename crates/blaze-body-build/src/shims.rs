@@ -1946,7 +1946,6 @@ impl<'a, 'g, 't, A: Allocator + Copy> ShimCx<'a, 'g, 't, A> {
             return Err(self.malformed("a builtin `clone` whose instance is not `[Self]`"));
         };
         let mut fields: Vec<PTy, A> = Vec::new_in(self.alloc);
-        let mut base = 0u64;
         let mut is_union = false;
         let held = match self.node(me)? {
             PNode::FnDef(..) | PNode::FnPtr(..) => None,
@@ -1973,14 +1972,7 @@ impl<'a, 'g, 't, A: Allocator + Copy> ShimCx<'a, 'g, 't, A> {
                 };
                 let slice = self.subst.ground.view().list(el).map_err(|_| self.malformed("a closure env past the ground table"))?;
                 fields.extend_from_slice(slice);
-                if !fields.is_empty() {
-                    let lc = self.layout(me)?;
-                    base = self
-                        .layouts
-                        .field_offset(lc, 0)
-                        .ok_or(self.malformed("a closure type's layout without its one field, the environment"))?;
-                }
-                Some(env)
+                Some(me)
             }
             PNode::Adt(adt_key, adt_args) => {
                 let facts = self.adts.facts();
@@ -2148,10 +2140,7 @@ impl<'a, 'g, 't, A: Allocator + Copy> ShimCx<'a, 'g, 't, A> {
                 .layouts
                 .field_offset(held_lay, idx)
                 .ok_or(self.malformed("a field offset past its layout in builtin `clone`"))?;
-            let off = base
-                .checked_add(foff)
-                .and_then(|o| i32::try_from(o).ok())
-                .ok_or(self.malformed("a field offset past i32 in builtin `clone`"))?;
+            let off = i32::try_from(foff).map_err(|_| self.malformed("a field offset past i32 in builtin `clone`"))?;
             let flay = self.layout(ft)?;
             let fpass = self.pass_of(ft)?;
             let field_ptr = self.addr(at, off);
