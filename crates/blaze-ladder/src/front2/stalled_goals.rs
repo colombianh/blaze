@@ -45,7 +45,7 @@
 use std::alloc::Global;
 use std::vec::Vec;
 
-use blaze_flow_lower::identity::{Identity, Role};
+use blaze_body::{LocalKind, Role};
 use blaze_flow_lower::{AsyncWitness, lower_async_witness};
 use blaze_own::{AString, AVec, Alloc};
 use blaze_typeck as tc;
@@ -207,9 +207,9 @@ fn storage_tuple<'a>(
     for l in w.args() + 1..w.locals() {
         let source = if saved.is_saved(blaze_flow::Local(l)) {
             match w.identity().get(l as usize).ok_or(invalid)? {
-                Identity::Binding(p) => Storage::Binding(*p),
-                Identity::Temp(e, Role::Awaitee) => Storage::Awaitee(*e),
-                Identity::Temp(e, _) => Storage::Temporary(*e),
+                LocalKind::Binding(p) => Storage::Binding(*p),
+                LocalKind::Temp(e, Role::Awaitee) => Storage::Awaitee(*e),
+                LocalKind::Temp(e, _) => Storage::Temporary(*e),
                 _ => return Err(invalid),
             }
         } else {

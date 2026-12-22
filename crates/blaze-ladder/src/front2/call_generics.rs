@@ -34,7 +34,7 @@
 //! ([`call_bounds_read`]: `FactKind::BorrowHead` with `detail` [`DETAIL`]): the digest of the
 //! resolved bounds, `unread_below` and the trait-bounded parameters, or why none was filed.
 
-use blaze_flow_lower::{CallBounds, OutlivesType};
+use blaze_body_lower::{CallBounds, OutlivesType};
 use blaze_own::{AVec, Alloc};
 use blaze_typeck as tc;
 use blaze_typeck::StableHasher;

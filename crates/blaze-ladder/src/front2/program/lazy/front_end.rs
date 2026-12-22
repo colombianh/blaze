@@ -360,7 +360,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn c_variadic(&self, key: ItemKey) -> blaze_consteval::Answer<u32, blaze_flow_lower::HeadNeed>  {
+    fn c_variadic(&self, key: ItemKey) -> blaze_consteval::Answer<u32, blaze_borrow::HeadNeed>  {
         match (|| {
             let head = self.store.fns.get(&key)?;
             head.c_variadic.then_some(head.inputs.len() as u32)
@@ -375,7 +375,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     }
 
     /// The entry's row once `check_one` made it.
-    fn entry(&self) -> blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>  {
+    fn entry(&self) -> blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>  {
         match (|| {
             self.entry_key.and_then(|k| self.rows.by_key.get(&k)).map(|&i| i as usize)
         })() {
@@ -445,7 +445,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         Ok((r.item, r.args))
     }
 
-    fn holds(&self, i: usize, trait_: ItemKey, ty: PTy, ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,ResolveError>  {
+    fn holds(&self, i: usize, trait_: ItemKey, ty: PTy, ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,ResolveError>  {
         match (|| {
             let alloc = self.store.tys.alloc();
             self.in_world(i, |w| tc::holds(w, trait_, &[ty], ground, alloc))?
@@ -455,7 +455,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn adt_drop_impl(&self, i: usize, drop_trait: ItemKey, adt: ItemKey, alloc: Alloc<'_>) -> Result<blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>, ResolveError>  {
+    fn adt_drop_impl(&self, i: usize, drop_trait: ItemKey, adt: ItemKey, alloc: Alloc<'_>) -> Result<blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>, ResolveError>  {
         match (|| {
             self.in_world(i, |w| blaze_typeck::adt_drop_impl(w, drop_trait, adt, alloc))?
         })() {
@@ -466,7 +466,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
 
     /// As `Front2Program::make_asked`: the fills the instance questions' worlds noted, made
     /// as the body check makes its own (check.rs `make_all`).
-    fn make_asked(&mut self, i: usize) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,crate::run::RunError>  {
+    fn make_asked(&mut self, i: usize) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,crate::run::RunError>  {
         match (|| {
             if let Some(why) = self.internal_bindings.get_mut().refused.take() {
                 return Err(crate::run::RunError::Front2(why));
@@ -551,7 +551,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     /// `BuildAbi`: "C"/"system" nounwind, "Rust"/"rust-call"/"-unwind" not) or
     /// `#[rustc_nounwind]`, as `Front2Program`'s, falling back to the signature when no row is
     /// made yet.
-    fn nounwind(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>  {
+    fn nounwind(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>  {
         match (|| {
             let tabled = self.rows.by_key.get(&key).and_then(|&i| self.rows.nounwind_at(i as usize));
             super::seam_rules::nounwind_from(tabled, self.front.names, &self.front.keys, &self.store, key)
@@ -579,7 +579,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     /// A row's ABI, else the head's (program/seam_rules.rs `fn_abi`, `Front2Program`'s rule): a
     /// callee the build resolved to before its own `check_one` made its row still has its
     /// signature's ABI.
-    fn fn_abi(&self, key: ItemKey) -> blaze_consteval::Answer<Abi, blaze_flow_lower::HeadNeed>  {
+    fn fn_abi(&self, key: ItemKey) -> blaze_consteval::Answer<Abi, blaze_borrow::HeadNeed>  {
         match (|| {
             // The ABI of the fn an allocator declaration or same-program export runs, not the
             // declaration's (program.rs `fn_abi`, blaze-build `Adts::abi`).
@@ -595,7 +595,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     }
 
     /// Read a filed row's attribute, or ask the shared rule for the function's signature.
-    fn track_caller(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>  {
+    fn track_caller(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>  {
         match (|| {
             super::seam_rules::track_caller_from(self.front.names, &self.front.keys, &self.store, key, |k| {
                 self.rows.track_caller_at(*self.rows.by_key.get(&k)? as usize)
@@ -640,7 +640,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
 
     /// From `owner`'s live body by program/seam_rules.rs `expr_offset`: no file asked, so a
     /// toolchain crate's trap keeps its site.
-    fn expr_site(&self, owner: ItemKey, expr: ExprId) -> blaze_consteval::Answer<u32, blaze_flow_lower::HeadNeed>  {
+    fn expr_site(&self, owner: ItemKey, expr: ExprId) -> blaze_consteval::Answer<u32, blaze_borrow::HeadNeed>  {
         match (|| {
             let live = self.live_by_key(owner)?;
             super::seam_rules::expr_offset(&live.made, expr)
@@ -658,7 +658,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     }
 
     /// The start [`LazyProgram::decide_start`] decided, when it is a Rust start.
-    fn rust_start(&self) -> blaze_consteval::Answer<&crate::front2::start::RustStart, blaze_flow_lower::HeadNeed>  {
+    fn rust_start(&self) -> blaze_consteval::Answer<&crate::front2::start::RustStart, blaze_borrow::HeadNeed>  {
         match (|| {
             match &self.start {
                 Some(crate::front2::start::Entry2::Rust(s)) => Some(s),
@@ -672,7 +672,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
 
     /// The recipe made with the owner's check (fill.rs `check_one_key`), as
     /// `Front2Program::coroutine_recipe`. `None`: the owner was not checked, or has no such block.
-    fn coroutine_recipe(&self, owner: ItemKey, ordinal: u32) -> Result<blaze_consteval::Answer<&blaze_flow_lower::state_recipe::StateRecipe<Global>, blaze_flow_lower::HeadNeed>, blaze_flow_lower::Refusal>  {
+    fn coroutine_recipe(&self, owner: ItemKey, ordinal: u32) -> Result<blaze_consteval::Answer<&blaze_body::state_recipe::StateRecipe<Global>, blaze_borrow::HeadNeed>, blaze_flow_lower::Refusal>  {
         match (|| {
             crate::front2::coroutine_recipes::find(&self.recipes, owner, ordinal)
         })() {
@@ -683,7 +683,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     }
 
     /// Only rows already made: a row is added by `check_one` alone (module docs).
-    fn fn_index(&self, key: ItemKey) -> blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>  {
+    fn fn_index(&self, key: ItemKey) -> blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>  {
         match (|| {
             self.rows.by_key.get(&key).map(|&i| i as usize)
         })() {
@@ -692,7 +692,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn specialized_row(&self, i: usize, args: &[PTy], ground: PTys<'_>) -> blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>  {
+    fn specialized_row(&self, i: usize, args: &[PTy], ground: PTys<'_>) -> blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>  {
         match (|| {
             if self.inline_for_specs.is_empty() {
                 return None;
@@ -711,7 +711,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn specialize_inline_for(&mut self, i: usize, args: &[PTy], ground: PTys<'_>) -> Result<blaze_consteval::Answer<(usize, Option<Checked<'static>>), blaze_flow_lower::HeadNeed>, crate::run::RunError>  {
+    fn specialize_inline_for(&mut self, i: usize, args: &[PTy], ground: PTys<'_>) -> Result<blaze_consteval::Answer<(usize, Option<Checked<'static>>), blaze_borrow::HeadNeed>, crate::run::RunError>  {
         match (|| {
             if let Some(existing) = crate::run::run_fact(self.specialized_row(i, args, ground))? {
                 return Ok(Some((existing, None)));
@@ -742,7 +742,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         crate::front2::builtins_shim::find(self.front.names, self.front.index.scope(), alloc)
     }
 
-    fn body_reads(&self, i: usize, _checked: &Checked<'static>) -> blaze_consteval::Answer<crate::front2::body_reads::ReadsDigest, blaze_flow_lower::HeadNeed>  {
+    fn body_reads(&self, i: usize, _checked: &Checked<'static>) -> blaze_consteval::Answer<crate::front2::body_reads::ReadsDigest, blaze_borrow::HeadNeed>  {
         match (|| {
             self.store.reads.get(self.rows.cols.keys()[i])
         })() {
@@ -756,7 +756,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         Err(crate::run::RunError::Front2(Front2Refusal::Lazy(LazyRefusal::NotLazyYet { method: "check_all", item: Box::from("the whole program") })))
     }
 
-    fn check_one(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<(usize, Checked<'static>), blaze_flow_lower::HeadNeed>, crate::run::RunError>  {
+    fn check_one(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<(usize, Checked<'static>), blaze_borrow::HeadNeed>, crate::run::RunError>  {
         match (|| {
             self.check_one_by(key, super::fill::Typer::Check)
         })() {
@@ -765,7 +765,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn head_row(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>, crate::run::RunError>  {
+    fn head_row(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>, crate::run::RunError>  {
         match (|| {
             self.head_row_key(key).map(Some).map_err(|e| crate::run::RunError::Front2(Front2Refusal::Lazy(e)))
         })() {
@@ -778,7 +778,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         self.done_row(i);
     }
 
-    fn intrinsic(&self, key: ItemKey) -> blaze_consteval::Answer<Intrinsic, blaze_flow_lower::HeadNeed>  {
+    fn intrinsic(&self, key: ItemKey) -> blaze_consteval::Answer<Intrinsic, blaze_borrow::HeadNeed>  {
         match (|| {
             self.rows.cols.intrinsics()[*self.rows.by_key.get(&key)? as usize]
         })() {
@@ -794,7 +794,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         crate::front2::consts::item_code_id(owner, text)
     }
 
-    fn item_text(&self, i: usize) -> blaze_consteval::Answer<&str, blaze_flow_lower::HeadNeed>  {
+    fn item_text(&self, i: usize) -> blaze_consteval::Answer<&str, blaze_borrow::HeadNeed>  {
         match self.row_text(i) {
             Some(v) => blaze_consteval::Answer::have(v),
             None => blaze_consteval::Answer::absent(),
@@ -808,7 +808,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     /// With no live body (a found code entry's read list asked again before any check:
     /// run/make_one.rs `verify_instance`), the first row's world (world_items.rs `ctor_world`:
     /// a fn row's module), for the same reason.
-    fn normalize(&self, trait_: ItemKey, name: tc::Name, args: &[PTy], ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<PTy, blaze_flow_lower::HeadNeed>, ResolveError>  {
+    fn normalize(&self, trait_: ItemKey, name: tc::Name, args: &[PTy], ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<PTy, blaze_borrow::HeadNeed>, ResolveError>  {
         match (|| {
             let i = match self.live.iter().flatten().map(|l| l.row as usize).min() {
                 Some(i) => i,
@@ -830,7 +830,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn last_projection(&self) -> blaze_consteval::Answer<Box<str>, blaze_flow_lower::HeadNeed>  {
+    fn last_projection(&self) -> blaze_consteval::Answer<Box<str>, blaze_borrow::HeadNeed>  {
         match (|| {
             self.projection_why.borrow_mut().take()
         })() {
@@ -841,24 +841,24 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
 
     // (3) Lang items.
 
-    fn fn_lang(&self, l: FnLang) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+    fn fn_lang(&self, l: FnLang) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
         match self.front.index.fn_lang(l) {
             Some(key) => blaze_consteval::Answer::have(checker_of(key)),
             None => blaze_consteval::Answer::absent(),
         }
     }
 
-    fn drop_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_flow_lower::HeadNeed>  {
+    fn drop_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_borrow::HeadNeed>  {
         let Some(tr) = self.made_lang(LangItem::Drop) else { return blaze_consteval::Answer::absent() };
         blaze_consteval::Answer::have((tr, self.lang_trait_fn(LangItem::Drop, "drop")?))
     }
 
-    fn drop_with_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_flow_lower::HeadNeed>  {
+    fn drop_with_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_borrow::HeadNeed>  {
         let Some(tr) = self.made_lang(LangItem::DropWith) else { return blaze_consteval::Answer::absent() };
         blaze_consteval::Answer::have((tr, self.lang_trait_fn(LangItem::DropWith, "drop_with")?))
     }
 
-    fn adt_is_linear(&self, adt: ItemKey) -> blaze_consteval::Answer<(), blaze_flow_lower::HeadNeed>  {
+    fn adt_is_linear(&self, adt: ItemKey) -> blaze_consteval::Answer<(), blaze_borrow::HeadNeed>  {
         match (|| {
             self.store.adts.get(&adt).is_some_and(|r| r.linear.linear())
         })() {
@@ -867,7 +867,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn adt_is_holds(&self, adt: ItemKey) -> blaze_consteval::Answer<(), blaze_flow_lower::HeadNeed>  {
+    fn adt_is_holds(&self, adt: ItemKey) -> blaze_consteval::Answer<(), blaze_borrow::HeadNeed>  {
         match (|| {
             self.store.adts.get(&adt).is_some_and(|r| r.linear.holds())
         })() {
@@ -881,7 +881,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
             i: usize,
             adt: ItemKey,
             alloc: Alloc<'_>,
-        ) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,ResolveError>  {
+        ) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,ResolveError>  {
         match (|| {
             if self.store.adts.get(&adt).is_some_and(|r| r.linear.bump_alloc()) {
                 return Ok(true);
@@ -927,7 +927,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         Ok(out)
     }
 
-    fn lang_item(&self, item: LangItem) -> Result<blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>, crate::seam::LangRefusal>  {
+    fn lang_item(&self, item: LangItem) -> Result<blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>, crate::seam::LangRefusal>  {
         match (|| {
             // A lang member (`Future::poll`) by the key its container's head files it under
             // (keys.rs `asked_key`), so the build's call and the head the program makes are one key.
@@ -942,7 +942,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn lang_named(&self, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+    fn lang_named(&self, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
         match (|| {
             let names = self.front.names;
             self.front.index.lang(name).map(|lib| crate::front2::keys::asked_key(names, lib))
@@ -960,7 +960,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     /// `call_once` entry, blaze-build closure.rs `body_instance`). The key is the one the head
     /// files later, so the build's call and a later check name one item, as `lang_item` does for
     /// a `#[lang]` member. `None`: the trait declares no fn `name`.
-    fn lang_trait_fn(&self, trait_: LangItem, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+    fn lang_trait_fn(&self, trait_: LangItem, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
         match (|| {
             let tr = self.made_lang(trait_)?;
             if let Some(filed) = self.front.keys.filed_member(tr, MemberKind::Fn, name) {
@@ -987,7 +987,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn termination_report(&self) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+    fn termination_report(&self) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
         match (|| {
             let lib = self.front.index.lang(crate::front2::test_entry::TERMINATION_LANG)?;
             let tr = checker_of(lib);
@@ -1013,7 +1013,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn fmt_argument_adt(&self) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+    fn fmt_argument_adt(&self) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
         match (|| {
             self.front.index.lang("format_argument").map(checker_of)
         })() {
@@ -1024,7 +1024,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
 
     /// As `Front2Program::fmt_argument_new`: the answer `check_one` asked for the body's
     /// placeholders (fill.rs `fmt_rows`), over the solved names or the records alike.
-    fn fmt_argument_new(&self, trait_: tc::FmtTrait) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+    fn fmt_argument_new(&self, trait_: tc::FmtTrait) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
         match (|| {
             crate::front2::fmt_template::argument_new_answered(&self.front.index, self.buckets.as_ref(), trait_)
         })() {
@@ -1042,7 +1042,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     /// again (run.rs `asks_again`). Only a key of a struct, an enum or a union is noted (by
     /// `kind_of_key`, the one reading of what a key names): a question about any other key is
     /// no need, and stays unanswered.
-    fn adt(&self, key: ItemKey) -> blaze_consteval::Answer<Adt<'_>, blaze_flow_lower::HeadNeed>  {
+    fn adt(&self, key: ItemKey) -> blaze_consteval::Answer<Adt<'_>, blaze_borrow::HeadNeed>  {
         match (|| {
             let Some(a) = self.store.adts.get(&key) else {
                 self.head_unmade(key);
@@ -1080,7 +1080,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
 
     /// The row's value of the variant; no row yet: `Missing`, its head noted, as
     /// [`Self::repr`] (never `None`, which numbers the variants by index).
-    fn discriminant(&self, adt: ItemKey, variant: u32) -> Result<blaze_consteval::Answer<i128, blaze_flow_lower::HeadNeed>, blaze_build::layout::Missing>  {
+    fn discriminant(&self, adt: ItemKey, variant: u32) -> Result<blaze_consteval::Answer<i128, blaze_borrow::HeadNeed>, blaze_build::layout::Missing>  {
         match (|| {
             match self.store.adts.get(&adt) {
                 Some(a) => Ok(a.discrs.get(variant as usize).copied()),
@@ -1092,7 +1092,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn ctor_of(&self, key: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_flow_lower::HeadNeed>  {
+    fn ctor_of(&self, key: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_borrow::HeadNeed>  {
         match (|| {
             let adt = self.store.ctors.get(&key)?.adt;
             let variant = self.store.adts.get(&adt)?.variants.iter().position(|v| v.key == key)?;
@@ -1103,7 +1103,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn opaque_of(&self, opaque: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_flow_lower::HeadNeed>  {
+    fn opaque_of(&self, opaque: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_borrow::HeadNeed>  {
         match (|| {
             let filed = crate::front2::rpitit::filed_as(&self.store, opaque);
             self.store.opaques.get(&filed).copied()
@@ -1117,7 +1117,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         crate::front2::rpitit::filed_as(&self.store, opaque)
     }
 
-    fn opaque_head(&mut self, opaque: ItemKey) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,crate::run::RunError>  {
+    fn opaque_head(&mut self, opaque: ItemKey) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,crate::run::RunError>  {
         match (|| {
             self.ensure_opaque(opaque).map_err(|e| crate::run::RunError::Front2(Front2Refusal::Lazy(e)))
         })() {
@@ -1135,7 +1135,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     /// The table made for a principal the checked bodies name (fill.rs `body_objects`, a
     /// prefetch) or that a build asked for by name ([`FrontEnd::object_table`]), as
     /// `Front2Program::object_trait`.
-    fn object_trait(&self, t: ItemKey) -> blaze_consteval::Answer<blaze_build::vtable::ObjectTrait<'_>, blaze_flow_lower::HeadNeed>  {
+    fn object_trait(&self, t: ItemKey) -> blaze_consteval::Answer<blaze_build::vtable::ObjectTrait<'_>, blaze_borrow::HeadNeed>  {
         match (|| {
             let o = self.objects.get(&t)?;
             let tys = o.super_tys.as_ref().map_or(PTys::EMPTY, PortableTys::view);
@@ -1148,7 +1148,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
 
     /// fill.rs `object_asked`: `t`'s table from its head and its supertraits' heads, so an
     /// instance's vtable never waits on another body's check (D194).
-    fn object_table(&mut self, t: ItemKey) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,crate::run::RunError>  {
+    fn object_table(&mut self, t: ItemKey) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,crate::run::RunError>  {
         match (|| {
             self.object_asked(t).map_err(|e| crate::run::RunError::Front2(Front2Refusal::Lazy(e)))
         })() {
@@ -1164,7 +1164,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     }
 
     /// `crate::module::Name`, over the source's questions (module path, name).
-    fn item_named(&self, key: ItemKey) -> blaze_consteval::Answer<Box<str>, blaze_flow_lower::HeadNeed>  {
+    fn item_named(&self, key: ItemKey) -> blaze_consteval::Answer<Box<str>, blaze_borrow::HeadNeed>  {
         match (|| {
             // The one printer of an item (front2 item_shown.rs, rule 30): a member by its trait's or
             // impl's path (an impl by its header, `<impl Display for Arguments<'_>>`, which this
@@ -1177,7 +1177,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     }
 
     /// A run leaves nothing out: a fn that does not check is `check_one`'s refusal.
-    fn left_out(&self, _key: ItemKey) -> blaze_consteval::Answer<&str, blaze_flow_lower::HeadNeed>  {
+    fn left_out(&self, _key: ItemKey) -> blaze_consteval::Answer<&str, blaze_borrow::HeadNeed>  {
         match (|| {
             None
         })() {
@@ -1186,7 +1186,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn type_names(&self) -> blaze_consteval::Answer<&dyn blaze_build::type_name::TypeNames, blaze_flow_lower::HeadNeed>  {
+    fn type_names(&self) -> blaze_consteval::Answer<&dyn blaze_build::type_name::TypeNames, blaze_borrow::HeadNeed>  {
         match (|| {
             Some(self)
         })() {
@@ -1197,7 +1197,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
 
     // (5) Literals: of the live body of `owner`.
 
-    fn int_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<u128, blaze_flow_lower::HeadNeed>  {
+    fn int_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<u128, blaze_borrow::HeadNeed>  {
         match (|| {
             let s = &self.lits_of(owner)?.ints;
             s.binary_search_by_key(&e.0, |(x, _)| x.0).ok().map(|i| s[i].1)
@@ -1207,7 +1207,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn int_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<u128, blaze_flow_lower::HeadNeed>  {
+    fn int_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<u128, blaze_borrow::HeadNeed>  {
         match (|| {
             let s = &self.lits_of(owner)?.int_pats;
             s.binary_search_by_key(&p.0, |(x, _)| x.0).ok().map(|i| s[i].1)
@@ -1217,7 +1217,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn string(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[u8], blaze_flow_lower::HeadNeed>  {
+    fn string(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[u8], blaze_borrow::HeadNeed>  {
         match (|| {
             let s = &self.lits_of(owner)?.strings;
             s.binary_search_by_key(&e.0, |(x, _)| x.0).ok().map(|i| &*s[i].1)
@@ -1227,7 +1227,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn float_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<(u64, u32), blaze_flow_lower::HeadNeed>  {
+    fn float_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<(u64, u32), blaze_borrow::HeadNeed>  {
         match (|| {
             let s = &self.lits_of(owner)?.floats;
             s.binary_search_by_key(&e.0, |(x, _)| x.0).ok().map(|i| s[i].1)
@@ -1237,7 +1237,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn float_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<(u64, u32), blaze_flow_lower::HeadNeed>  {
+    fn float_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<(u64, u32), blaze_borrow::HeadNeed>  {
         match (|| {
             let s = &self.lits_of(owner)?.float_pats;
             s.binary_search_by_key(&p.0, |(x, _)| x.0).ok().map(|i| s[i].1)
@@ -1247,7 +1247,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn str_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<&[u8], blaze_flow_lower::HeadNeed>  {
+    fn str_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<&[u8], blaze_borrow::HeadNeed>  {
         match (|| {
             let s = &self.lits_of(owner)?.str_pats;
             s.binary_search_by_key(&p.0, |(x, _)| x.0).ok().map(|i| &*s[i].1)
@@ -1257,7 +1257,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn format_template(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[blaze_build::FmtPiece<'_>], blaze_flow_lower::HeadNeed>  {
+    fn format_template(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[blaze_build::FmtPiece<'_>], blaze_borrow::HeadNeed>  {
         match (|| {
             let s = &self.lits_of(owner)?.templates;
             s.binary_search_by_key(&e.0, |(x, _)| x.0).ok().map(|i| s[i].1.pieces())
@@ -1269,7 +1269,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
 
     // (6) Constants and statics.
 
-    fn const_record(&self, item: ItemKey) -> blaze_consteval::Answer<&DataRecord<Global>, blaze_flow_lower::HeadNeed>  {
+    fn const_record(&self, item: ItemKey) -> blaze_consteval::Answer<&DataRecord<Global>, blaze_borrow::HeadNeed>  {
         match (|| {
             let at = self.const_values.binary_search_by_key(&item, |(k, _)| *k).ok()?;
             Some(&self.const_values[at].1)
@@ -1463,7 +1463,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
     /// names the instance of each of its fn words (consts.rs `Consts::fn_instance`), whether the
     /// value was made when its reader's body was checked (`const_record`) or pulled at an
     /// instance's arguments (`const_at`).
-    fn const_fn_instance(&self, key: blaze_build::InstanceKey, ground: &mut tc::PortableTys<'_>, scratch: blaze_own::Alloc<'_>) -> blaze_consteval::Answer<blaze_build::Instance, blaze_flow_lower::HeadNeed>  {
+    fn const_fn_instance(&self, key: blaze_build::InstanceKey, ground: &mut tc::PortableTys<'_>, scratch: blaze_own::Alloc<'_>) -> blaze_consteval::Answer<blaze_build::Instance, blaze_borrow::HeadNeed>  {
         match (|| {
             self.consts.fn_instance(key, ground, scratch)
         })() {
@@ -1472,7 +1472,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn const_vtable_ref(&self, key: blaze_build::vtable::VtableKey, ground: &mut tc::PortableTys<'_>, scratch: blaze_own::Alloc<'_>) -> blaze_consteval::Answer<blaze_build::vtable::VtableRef, blaze_flow_lower::HeadNeed>  {
+    fn const_vtable_ref(&self, key: blaze_build::vtable::VtableKey, ground: &mut tc::PortableTys<'_>, scratch: blaze_own::Alloc<'_>) -> blaze_consteval::Answer<blaze_build::vtable::VtableRef, blaze_borrow::HeadNeed>  {
         match (|| {
             self.consts.vtable_ref(key, ground, scratch)
         })() {
@@ -1481,12 +1481,12 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn evaluates_at_args(&self) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>  {
+    fn evaluates_at_args(&self) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>  {
         blaze_consteval::Answer::have(true)
     }
 
     /// A static a checked body named (fill.rs `body_statics`), as `Front2Program::static_item`.
-    fn static_item(&self, key: ItemKey) -> blaze_consteval::Answer<StaticItem, blaze_flow_lower::HeadNeed>  {
+    fn static_item(&self, key: ItemKey) -> blaze_consteval::Answer<StaticItem, blaze_borrow::HeadNeed>  {
         match (|| {
             self.statics.kind(key)
         })() {
@@ -1495,7 +1495,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn foreign_static(&self, key: ItemKey) -> blaze_consteval::Answer<&str, blaze_flow_lower::HeadNeed>  {
+    fn foreign_static(&self, key: ItemKey) -> blaze_consteval::Answer<&str, blaze_borrow::HeadNeed>  {
         match (|| {
             self.statics.foreign(key)
         })() {
@@ -1509,7 +1509,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         &self.statics.values
     }
 
-    fn shared_front(&self) -> blaze_consteval::Answer<crate::front2::program::lazy::SharedLazyFrontHandle, blaze_flow_lower::HeadNeed>  {
+    fn shared_front(&self) -> blaze_consteval::Answer<crate::front2::program::lazy::SharedLazyFrontHandle, blaze_borrow::HeadNeed>  {
         match (|| {
             self.shared.borrow().clone()
         })() {
@@ -1518,7 +1518,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         }
     }
 
-    fn can_share_resolve(&self, item: ItemKey, resolved: Option<ItemKey>) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>  {
+    fn can_share_resolve(&self, item: ItemKey, resolved: Option<ItemKey>) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>  {
         blaze_consteval::Answer::have((|| {
             if !self.export_override_crates.is_empty() {
                 return false;
@@ -1571,7 +1571,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
             &self,
             key: ItemKey,
             alloc: blaze_own::SharedAlloc<'static>,
-        ) -> blaze_consteval::Answer<super::shared::SharedKeyOrigin, blaze_flow_lower::HeadNeed>  {
+        ) -> blaze_consteval::Answer<super::shared::SharedKeyOrigin, blaze_borrow::HeadNeed>  {
         match (|| {
             if self.front.keys.local_kind(key).is_some() || self.spec_orig(key).is_some() {
                 return None;
@@ -1623,7 +1623,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
             &mut self,
             key: ItemKey,
             origin: &super::shared::SharedKeyOrigin,
-        ) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>  {
+        ) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>  {
         blaze_consteval::Answer::have((|| {
             if origin.is_body_local() || !origin.matches_key(key) {
                 return false;
@@ -1656,7 +1656,7 @@ impl<'n, S: PositionSource<'n>> FrontEnd for LazyProgram<'n, S> {
         })())
     }
 
-    fn has_inline_for(&self, i: usize) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>  {
+    fn has_inline_for(&self, i: usize) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>  {
         blaze_consteval::Answer::have(self.live_of(i).is_some_and(|l| !l.made.typeck.inline_fors.is_empty()))
     }
 }

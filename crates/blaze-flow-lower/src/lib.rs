@@ -26,13 +26,12 @@ use blaze_own::Vec;
 use core::alloc::Allocator;
 
 use blaze_flow::{Block, BorrowKind, Flow, FlowBuilder, Loan, Local, Operand, Origin, Place, Proj, Span, StmtKind};
-use crate::identity::{Identity, Role};
+use blaze_body::{LocalKind, Role};
 use blaze_typeck::{
     AdjustKind, BinOp, BodyView, Checked, Def, Edition, Expr, ExprId, ItemKey, List, Mutbl, Name, PNode, PTy, PTys, Pat,
     PatId, Range, Stmt as TStmt, StmtId, UnOp, UsingPassMode,
 };
 
-pub mod sig;
 /// Calls of known generic heads, by their signature instantiated with the call's type
 /// arguments and their declared bounds (pieces BR4 and BR3: census 3's false findings in
 /// derived `eq`/`cmp`/`partial_cmp`, and the `CallWritesLifetimes` refusals), and the
@@ -66,10 +65,9 @@ mod escapes_tests;
 mod sig_lay_over_tests;
 #[cfg(test)]
 mod impl_call_tests;
-pub use generic_call::{CallBounds, InputProjectionWhy, Mark, Misfit, OutlivesType, Shape, ShapeBuf, ShapeRefusal, Skel, read_shape};
+pub use blaze_body_lower::shape::{CallBounds, InputProjectionWhy, Mark, Misfit, OutlivesType, Shape, ShapeBuf, ShapeRefusal, Skel, read_shape};
 /// A callee's trait lifetimes tied to the caller's regions at a call (piece RB8).
-mod trait_ties;
-pub use trait_ties::{Tie, TieMiss, Ties};
+pub use blaze_body_lower::ties::{Tie, TieMiss, Ties};
 #[cfg(test)]
 mod trait_ties_tests;
 /// A bound over a concrete type answered by the impl the type check selected (lane B12).
@@ -110,7 +108,7 @@ mod hub_call_tests;
 /// through [`Facts::regions`]. `Region` is the one region of a column (blaze-typeck regions.rs).
 pub use blaze_typeck::region_facts::{RegionFacts, RegionsUnread, SigRegions, UnreadWhy};
 pub use blaze_typeck::regions::Region;
-pub use sig::life::{BodyOut, CallValue, NoRegions, SigLife};
+pub use blaze_body_lower::sig::life::{BodyOut, CallValue, NoRegions, SigLife};
 /// `Self::Name` read through the impl's own text (piece sig-assoc-projection).
 #[cfg(test)]
 mod sig_assoc_tests;
@@ -122,7 +120,7 @@ mod sig_alias_tests;
 mod text_reader_ban_tests;
 
 pub mod coroutine;
-pub mod identity;
+
 /// The linearity check (`#[blaze::linear]`, `#[blaze::must_handle]`; docs/plan/design/linear.md).
 pub mod linear;
 pub mod state_recipe;
@@ -173,450 +171,14 @@ mod builder;
 #[cfg(test)]
 pub(crate) mod oracle;
 
-/// What the lowering needs to know about an ADT (flow.md section 7, question (e)).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AdtFacts {
-    /// A `Copy` impl exists; the type is `Copy` when its type arguments are (the derive's rule).
-    pub copy: bool,
-    /// The type implements `Drop` (its fields cannot be moved out).
-    pub drop_impl: bool,
-    /// Dropping it may run code (a `Drop` impl, or a field that does).
-    pub needs_drop: bool,
-    /// How many lifetime parameters its head declares: one origin position each, in declared
-    /// order, each invariant (blaze-ladder front2 lifetimes.rs `Grain::PerParam`).
-    pub lifetimes: u32,
-    pub union: bool,
-    pub is_enum: bool,
-    pub is_box: bool,
-}
-
-/// How a field's declared type begins, for a pattern that peels references under the field
-/// ([`Facts::field_lead`]). The Reference, "Binding modes": a non-reference pattern (a struct,
-/// tuple struct, tuple or slice pattern) met by a reference derefs it and makes the default
-/// binding mode `ref` (`ref mut` for a `&mut` met under a move mode). The type the subpattern
-/// meets is the field's declared type at the ADT's type arguments, which the type checker's
-/// record does not hold (it records the subpattern's type AFTER its peels, rules/pat.rs
-/// `step_pat`, not `pat_adjustments`): this is what lets the lowering rebuild it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FieldLead {
-    /// Declared as the ADT's type parameter `i` (`Some(T)`'s field): the field's type is the
-    /// `i`th type argument, whatever references it holds.
-    Param(u32),
-    /// Declared `&'a T` or `&'a mut T` (`mutbl`), whose referent is the ADT's type parameter
-    /// `param` (`Some`), or a type whose head is no reference, type parameter, projection,
-    /// opaque type or trait object (`None`: after this one peel the subpattern meets its own
-    /// type).
-    Ref { mutbl: Mutbl, param: Option<u32> },
-    /// Declared as a type whose head is no reference, type parameter, projection, opaque type
-    /// or trait object (an ADT, a tuple, a scalar, an array): nothing to peel there.
-    Plain,
-    /// Any other declared type (a projection or an opaque type that may normalize to a
-    /// reference, two references over a non-parameter): its peels are not read.
-    Unread,
-}
-
+pub use blaze_body_lower::Facts;
+pub use blaze_body_lower::facts::{
+    AdtCopyArgs, AdtFacts, CalleeFacts, ClosureCopy, ClosureDrop, CopyOutlives, CopyWalk, CopyWalkError, DropFact,
+    DropWalk, DropWalkError, FieldLead, InstCopy, InteriorPart, MetAt, OwnerTraitImpl, RpititOpaque, TyStack, index_rows,
+    pty_is_copy, pty_needs_drop, pty_needs_drop_noting,
+};
 pub use blaze_borrow::FieldRegion;
-
 pub use blaze_borrow::SelfShape;
-
-/// The enclosing trait impl of the body owner, when the body is a method of a trait impl
-/// whose `Self` type has a matchable outer constructor (`Adt`, `Ref`, or `Tuple`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OwnerTraitImpl {
-    pub imp: ItemKey,
-    pub trait_: ItemKey,
-    pub generics: u32,
-    pub self_shape: SelfShape,
-    /// `true` when `imp` is the body owner's own enclosing impl (whose lifetime and type parameter
-    /// indices `0..` coincide with the body's leading parameters); `false` for a supertrait impl.
-    pub is_enclosing: bool,
-}
-
-/// Metadata for a trait fn's RPITIT opaque (`-> impl Trait` or `async fn` in a trait, RFC 3425):
-/// maps the opaque back to its trait, synthetic associated type name, trait fn, method name,
-/// trait generic count (including `Self`), and optional default `Twin` opaque key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RpititOpaque {
-    pub trait_: ItemKey,
-    pub name: Name,
-    pub trait_fn: ItemKey,
-    pub fn_name: Name,
-    pub trait_types: u32,
-    pub default_twin: Option<ItemKey>,
-}
-
-/// What the lowering needs to know about a callee's signature (flow.md section 7, heads).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CalleeFacts {
-    /// The signature writes a lifetime (`'a`, `'static`): its relations need the heads' lifetime
-    /// part, not built; such a call is refused.
-    pub writes_lifetimes: bool,
-    /// The first input is `&self` or `&mut self`: elided outputs take its lifetime.
-    pub self_ref: bool,
-    /// A C-variadic foreign fn (`extern "C" fn(..., ...)`): calls may pass extra trailing
-    /// arguments beyond the declared formal inputs (each carrying no lifetime slots).
-    pub c_variadic: bool,
-}
-
-/// The facts the type checker's record does not hold (flow.md section 7: the named questions).
-///
-/// NO DEFAULT ANSWER (rules 54, 73): every method that states a fact is required, so an
-/// implementor, and above all a wrapper (front2 borrows_nested.rs `NestedFacts`, task.rs
-/// `KeepFacts`), writes each answer: a wrapper forwards what it wraps, and a fixture writes
-/// its "not known" answer (`None`, `false`, `&[]`, `&NoRegions`). A forgotten method does not
-/// compile. Three times a wrapper silently took a default here (`implied_bounds`,
-/// `constant_initializer`, then `trait_lifetimes` and `alias_lifetimes`: census wave-1119's
-/// 30,061 `Count` and 9,512 `HeadUnread`). Only [`Facts::sig`] is provided: it is DERIVED
-/// from [`Facts::regions`], not a fact of its own.
-#[blaze::query]
-pub trait Facts {
-    fn adt(&self, adt: ItemKey) -> blaze_query::Answer<AdtFacts, blaze_borrow::HeadNeed>;
-    fn callee(&self, item: ItemKey) -> blaze_query::Answer<CalleeFacts, blaze_borrow::HeadNeed>;
-    /// The head records' regions (D148, flow.md "Lifetimes are produced once and carried beside
-    /// the types"): every lifetime of a declared type the lowering reads comes from here, never
-    /// from a text. Not known: [`NoRegions`], every item's regions unread, so a call that
-    /// carries a lifetime is refused by name ([`Form::RegionsUnread`]), never guessed.
-    fn regions(&self) -> &dyn RegionFacts;
-    /// The type table the columns of [`Facts::regions`] are laid over (each `ColView::ty`, its
-    /// declared types): the head records' (front2 `Store::tys`), never the checked record's,
-    /// whose `PTy`s number other types. `None`: the columns were laid over the checked record's
-    /// own table (the fixtures import their declared heads into it, region_fixture.rs).
-    /// Every declared type of a column is read in this table and only here
-    /// ([`Lower::head_node`]); a count of the body's own types is compared with it, never a
-    /// `PTy` of one table read in the other.
-    fn region_tys(&self) -> blaze_query::Answer<PTys<'_>, blaze_borrow::HeadNeed>;
-    /// The lifetime part of `item`'s signature (flow.md, "What the signature must say (H1)"),
-    /// read from [`Facts::regions`]: the body's own gives its placeholders and what is known
-    /// among them; a callee's is instantiated at each call, each `Param` and each `Late` one
-    /// fresh origin a call. `Err`: not read, and why (the one refusal, [`Form::RegionsUnread`]).
-    /// Not to be answered another way: there is one source of a fn's regions.
-    fn sig(&self, item: ItemKey) -> Result<SigLife<'_>, RegionsUnread> {
-        match self.regions().sig(item) {
-            Ok(a) => match blaze_typeck::region_facts::fact_or_none(a) { Some(s) => Ok(SigLife::new(s)), None => Err(RegionsUnread { item, why: UnreadWhy::NoHead }) },
-            Err(e) => Err(e),
-        }
-    }
-    /// The variance of each generic parameter of ADT `adt` (the Reference, "Subtyping and
-    /// Variance": an ADT is variant in a parameter as its fields are), its lifetime parameters
-    /// first, then its type parameters, in head order (variance.rs). A slice shorter than the
-    /// parameters leaves the rest invariant, as `None` leaves every one (the sound answer).
-    /// Whoever answers files the read of what the variances were computed from (rule 21).
-    fn adt_variances(&self, adt: ItemKey) -> blaze_query::Answer<&[Variance], blaze_borrow::HeadNeed>;
-    /// The bounds the body owner's signature types imply, and its impl's header types (RFC
-    /// 1214: a fn assumes its inputs and output well-formed, an impl its header), whole: every
-    /// reference's `T: 'r` and every ADT's requirements, declared and inferred (RFC 2093),
-    /// split componentwise, in the owner's numbering: `(type parameter, region)` and
-    /// `(long, short)`. `None`: not computed (nothing beyond what `signature` reads itself).
-    /// Whoever answers files the reads it was computed from (rule 21).
-    fn implied_bounds(&self) -> blaze_query::Answer<(&[(u32, Region)], &[(Region, Region)]), blaze_borrow::HeadNeed>;
-    /// Whether the body is a constant initializer: a `const` or `static` item's, or an
-    /// associated const's (the Reference, "Destructors", "Temporary lifetime extension": "The
-    /// temporary scopes for expressions in `const` and `static` items and in `const` blocks are
-    /// extended to the end of the program"; rustc region.rs `resolve_body`). Its extending
-    /// borrows' temporaries are `'static` (lib.rs `STATIC_EXTENDED`). Asked because such an item's
-    /// head is a fn of no inputs (blaze-ladder heads.rs), so the head alone cannot tell it from
-    /// `fn f() -> &'static S`, whose `&mk()` is E0515. `false`: a fn's body (every fixture's
-    /// owner); whoever lowers item bodies answers it from the owner's kind.
-    fn constant_initializer(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
-    /// Whether the regions a fn-pointer type's binder binds ([`Region::Late`]) are read as
-    /// bound: the body's own an existential origin each, a call
-    /// through a fn-pointer parameter instantiating them afresh. `false` is the control of
-    /// lane B15 (rule 23, front2 `FactsPlant::FnBindersFree`): every one read as FREE, a
-    /// placeholder of the body's like a named lifetime, taken at a call from the parameter's
-    /// own position, as a reading that knew no binder would. Every implementor but that
-    /// control answers `true`.
-    fn fn_binders(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
-    /// Whether the caller checks each closure's BODY on its own (its captures as inputs of
-    /// their modes). The lowering makes a closure expression the borrows and moves of its
-    /// captures and does not descend into its body; while nothing checks that body, a body
-    /// holding a closure is refused (`Form::Closure { why: ClosureRefused::BodiesUnchecked }`:
-    /// not checked, never accepted), which is what `false` says.
-    fn closure_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
-    /// The requirements closure `closure`'s own check put on the flow that makes it
-    /// ([`Requirement`]: relations among the closure value's regions its body needs; closure.rs
-    /// [`requirement`]): each is emitted as a constraint at the closure expression, so one the
-    /// owner cannot prove is the owner's finding at the closure's range. The caller checks a
-    /// closure's flow BEFORE the flow that holds its expression and answers with what it found;
-    /// empty: nothing required (or the closure not checked yet: then its outlives results must
-    /// still be refused, never dropped). An async block's requirements are asked the same way,
-    /// by the block's expression (coroutine.rs `LoweredAsync::externals`; `closure_value` makes
-    /// both values and emits both).
-    fn closure_requirements(&self, closure: ExprId) -> &[Requirement];
-    /// Whether the caller checks each async block's BODY on its own ([`lower_async`]). The
-    /// lowering makes an async block expression the borrows and moves of its captures (as a
-    /// closure's) and does not descend into its body; while nothing checks that body, a body
-    /// holding an async block is refused (`Form::AsyncBlock`), which is what `false` says.
-    fn async_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
-    /// Whether the caller checks each inline `const { .. }` block's BODY as a flow of its own
-    /// ([`lower_const_block`]). The owner's flow takes the block's value as a constant and does
-    /// not descend into it (the Reference, "Const blocks": the block is an anonymous constant,
-    /// so it names none of the owner's locals and its value borrows nothing of the owner's);
-    /// while nothing checks that body, a body holding one is refused
-    /// (`Form::ConstBlockBodyUnchecked`: not checked, never accepted), which is what `false`
-    /// says. The default is that refusing answer: only a caller that checks those bodies says
-    /// `true` (front2 borrows_nested.rs `NestedFacts`).
-    fn const_block_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
-        blaze_query::Answer::absent()
-    }
-    /// Whether `ty` (a type of the body's record, `Checked::types`) implements `Future`. An
-    /// `.await`'s operand must: the future it holds is then the operand itself (the library's
-    /// `impl<F: Future> IntoFuture for F`, core/src/future/into_future.rs). `None`: not known,
-    /// and such an `.await` is refused (`Form::AwaitOperand`). A future of this body
-    /// (`PNode::Future`) or a coroutine (`PNode::Coroutine`) is not asked.
-    fn is_future(&self, ty: PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed>;
-    /// The generic shape of callee `item`'s head ([`read_shape`]): where its generic
-    /// parameters stand among its positions. With [`Facts::sig`], a call whose type arguments
-    /// carry origins is related by the instantiated signature (generic_call.rs); `None`: such
-    /// a call keeps the one origin of `unify_call`.
-    fn shape(&self, item: ItemKey) -> blaze_query::Answer<Shape<'_>, blaze_borrow::HeadNeed>;
-    /// Whether trait `trait_`, the principal of a trait object of the body's record, declares
-    /// a lifetime parameter. `Some(false)` lets an unsized coercion to that object relate the
-    /// source's positions into the object lifetime one way ([`Lower::unsize_to_object`]);
-    /// `None` (not known) or `Some(true)` keeps the coarse relation, every position equal.
-    /// Whoever answers files the read of the trait's text in the body's read list (rule 21).
-    fn object_trait_lifetimes(&self, trait_: ItemKey) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed>;
-    /// The type-outlives bounds callee `item` declares (`T: 'a`; generic_call.rs
-    /// [`CallBounds`]). With [`Facts::sig`] and [`Facts::shape`], a call whose type arguments
-    /// carry origins, or whose head writes lifetimes, is related by the instantiated
-    /// signature. `None`: not known, and such a call keeps `unify_call`'s one origin, or is
-    /// refused [`Form::CallWritesLifetimes`] when the head writes lifetimes.
-    fn call_bounds(&self, item: ItemKey) -> blaze_query::Answer<CallBounds<'_>, blaze_borrow::HeadNeed>;
-    /// How many lifetime parameters trait `trait_` declares: the own slots of a clause's trait
-    /// reference and of a trait object's principal, as the one region counter counts them
-    /// (blaze-typeck regions.rs `Arity::trait_lifetimes`). Read by the one call rule
-    /// (one_call.rs) only. `None`: not known, and a call whose types hold the trait is refused
-    /// by the one rule with the count named (`Refused::Count`), never counted as 0.
-    fn trait_lifetimes(&self, trait_: ItemKey) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
-    /// For `<_ as trait_>::name`: the trait's lifetime arguments plus a GAT's own lifetimes
-    /// (`Arity::alias_lifetimes`). As [`Facts::trait_lifetimes`].
-    fn alias_lifetimes(&self, trait_: ItemKey, name: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
-    /// Whether EVERY proof of trait `trait_` relates no region, whatever its instance: no impl
-    /// may be written for it, and its builtin rule reads no lifetime (`Sized` and its kin,
-    /// `Destruct`; front2 borrows.rs `BorrowLangs::relates_nothing` quotes core). Read by the
-    /// one call rule only (one_call.rs `CallSel`, blaze-borrow relate.rs `tie_of`): such a
-    /// clause asks no selection. `false`, the provided answer: not known, and the clause is
-    /// tied through what selected it, or refused by name (stricter, never looser). Whoever
-    /// answers `true` files the read of the trait (rule 21; a lang item of the toolchain).
-    fn trait_relates_nothing(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
-        let _ = trait_;
-        blaze_query::Answer::absent()
-    }
-    /// Whether `trait_` is an `auto trait` (`Send`, `Sync`, `Unpin`, `Freeze`, etc.), forwarded to
-    /// `blaze_borrow::Selected::is_auto_trait`.
-    fn is_auto_trait(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
-        let _ = trait_;
-        blaze_query::Answer::absent()
-    }
-    /// Whether `trait_` is one of the callable traits (`Fn`, `FnMut`, `FnOnce`: lang items `fn`,
-    /// `fn_mut`, `fn_once`). Used by `call_through_value` to locate a generic parameter's or
-    /// trait object's callable signature in the owner's clause or signature columns.
-    fn is_fn_trait(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
-        let _ = trait_;
-        blaze_query::Answer::absent()
-    }
-    /// Whether `trait_` is `core::future::Future`.
-    fn is_future_trait(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
-        let _ = trait_;
-        blaze_query::Answer::absent()
-    }
-    /// Whether `trait_` is the compiler's `TryAsDynCompatible` lang trait (`lang("try_as_dyn")`),
-    /// forwarded to `blaze_borrow::Selected::is_try_as_dyn_trait`.
-    fn is_try_as_dyn_trait(&self, _trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
-        blaze_query::Answer::absent()
-    }
-    /// Whether `trait_` is `core::future::IntoFuture`.
-    fn is_into_future_trait(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
-        let _ = trait_;
-        blaze_query::Answer::absent()
-    }
-    /// The `AssocTyDef::item` key of associated type `trait_::name` (whose head record holds its
-    /// item bounds such as `type Searcher<'a>: Searcher<'a>` or `type Structural: UniqueSet`).
-    fn assoc_item(&self, trait_: ItemKey, name: Name) -> blaze_query::Answer<ItemKey, blaze_borrow::HeadNeed> {
-        let _ = (trait_, name);
-        blaze_query::Answer::absent()
-    }
-    /// If the body owner is a method of a trait impl `impl<..> Trait for SelfTy` (where `SelfTy`
-    /// is an `Adt`, `Ref`, or `Tuple`), returns the [`OwnerTraitImpl`] for `trait_` (either `Trait`
-    /// itself or a supertrait of `Trait` with a unique impl for `SelfTy`) so `blaze-borrow` can
-    /// normalize projections on the enclosing impl's own `Self` (e.g. `Cycle<I>::Item`,
-    /// `Zip<A, B>::Item`, `(&T0, &T1)::Item`, `Cloned<I>::Item`) even when the call site has no
-    /// explicit selection row.
-    fn owner_trait_impl(&self, trait_: ItemKey) -> blaze_query::Answer<OwnerTraitImpl, blaze_borrow::HeadNeed> {
-        let _ = trait_;
-        blaze_query::Answer::absent()
-    }
-    /// The unique `Deref` impl for ADT `adt`, when known (`answer_impls(Deref, Adt(adt))` has
-    /// exactly one impl). Used by overloaded deref lowering to map `Deref::Target` positions
-    /// precisely from `Self` without unifying unrelated generic parameters (e.g. `Vec<T, A>`'s
-    /// allocator lifetime).
-    fn deref_impl(&self, adt: ItemKey) -> blaze_query::Answer<ItemKey, blaze_borrow::HeadNeed> {
-        let _ = adt;
-        blaze_query::Answer::absent()
-    }
-    /// Whether `<T as trait_>::name` is a compiler-builtin zero-slot associated type
-    /// (`DiscriminantKind::Discriminant`, `Pointee::Metadata`).
-    fn is_zero_slot_builtin_assoc(&self, trait_: ItemKey, name: Name) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
-        let _ = (trait_, name);
-        blaze_query::Answer::absent()
-    }
-    /// If `opaque` is an RPITIT opaque of a trait fn, returns its [`RpititOpaque`] metadata so
-    /// `blaze-borrow` can normalize concrete RPITIT calls through the selected impl's method.
-    fn rpitit_opaque(&self, opaque: ItemKey) -> blaze_query::Answer<RpititOpaque, blaze_borrow::HeadNeed> {
-        let _ = opaque;
-        blaze_query::Answer::absent()
-    }
-    /// The impl method key overriding `fn_name` in trait impl `imp`, if overridden.
-    fn impl_fn(&self, imp: ItemKey, fn_name: Name) -> blaze_query::Answer<ItemKey, blaze_borrow::HeadNeed> {
-        let _ = (imp, fn_name);
-        blaze_query::Answer::absent()
-    }
-    /// Declared or inferred partial-borrow field view (`&self.{a, mut b}`, `&T.{a, mut b}`,
-    /// `&self.{.. - b}`, or private-method inferred view) for parameter `param` of `callee`.
-    fn callee_param_view(&self, callee: ItemKey, param: u16) -> blaze_query::Answer<blaze_typeck::FieldView, blaze_borrow::HeadNeed> {
-        let _ = (callee, param);
-        blaze_query::Answer::absent()
-    }
-    /// The trait bounds with lifetime arguments of fn `item` ([`Ties`]): a callee's tie its
-    /// trait lifetimes to what the call's arguments answer them with, the body's own say what
-    /// its type parameters answer them with (trait_ties.rs). Whoever answers files the read of
-    /// the fn's text and each trait's header in the body's read list (rule 21). `None`: not
-    /// known, and a callee's trait lifetimes are fresh per call as before piece RB8.
-    fn ties(&self, item: ItemKey) -> blaze_query::Answer<Ties<'_>, blaze_borrow::HeadNeed>;
-    /// The index of field `name` of `variant`.
-    fn field(&self, adt: ItemKey, variant: u32, name: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
-    /// The type parameter field `field` of `variant` is declared as, when its declared type is
-    /// a bare one (`Some(T)`'s field is `T`): its index among the ADT's type arguments. `None`:
-    /// not known or another type, and a constructor call filling it keeps `unify_call`'s one
-    /// origin.
-    fn field_param(&self, adt: ItemKey, variant: u32, field: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
-    /// How field `field` of `variant`'s DECLARED type begins ([`FieldLead`]): what a pattern
-    /// that peels references under that field (`Some(Cmd::Hello { who })` against
-    /// `Option<&Cmd>`, a field declared `&'a E` matched by `E::V(x)`) peels. `None`: not known,
-    /// and only a field [`Facts::field_param`] names is taken; a peeling pattern under any
-    /// other field is refused (`Form::PeelUnderAdtField`). Whoever answers files the read of
-    /// the ADT's field types in the body's read list (rule 21).
-    fn field_lead(&self, adt: ItemKey, variant: u32, field: u32) -> blaze_query::Answer<FieldLead, blaze_borrow::HeadNeed>;
-    /// Where each origin position of field `field` of `variant`'s DECLARED type stands among
-    /// the ADT's own ([`FieldRegion`], in the field type's position order). With it, a field
-    /// of an ADT place is a place of exactly those positions (`Lower::field_slot`), and a
-    /// struct literal relates each field's value into its own positions only, as a tuple's
-    /// element goes into its own; without it (`None`), a field stands for all of the ADT's
-    /// positions, and a literal goes through `unify_call`'s one origin, which ties distinct
-    /// lifetime parameters together (`Buffered<'f, 'a>`'s `held: Bytes<'a>` took `'f`).
-    /// Whoever answers files the read of the ADT's field types in the body's read list
-    /// (rule 21), and gives no row for a field whose declared type holds a projection, an
-    /// opaque type or an alias (its positions after normalizing are not the declared ones).
-    fn field_regions(&self, adt: ItemKey, variant: u32, field: u32) -> blaze_query::Answer<&[FieldRegion], blaze_borrow::HeadNeed>;
-    /// For each type argument of `adt` (the record's argument list, as
-    /// [`Facts::field_param`] counts it), whether its `Copy` impl needs that argument to be
-    /// `Copy`: `[false]` for `impl<T: ?Sized> Copy for NonNull<T>`, every `true` for a derived
-    /// `Copy` (the derive bounds every type parameter by `Copy`). `None`: not read, and every
-    /// argument must be `Copy` (the derive's rule, [`AdtFacts::copy`]). Only an impl whose
-    /// bounds are nothing but `Copy` on parameters (or none) may be answered: a bound the
-    /// lowering does not check (`T: Tr`) gives `None`. Whoever answers files the read of the
-    /// impl's header in the body's read list (rule 21).
-    fn copy_args(&self, adt: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed>;
-    /// Whether the instantiated type `ty` (in the body's own `PTys` table) implements `Copy`,
-    /// consulted when an ADT's `Copy` impl has clauses beyond simple per-argument `T: Copy`
-    /// bounds (`Facts::copy_args(k)` returned `None`, e.g. `impl<T: ?Sized, I: Invariants<Aliasing = Shared>> Copy for Ptr<'_, T, I>`
-    /// or `impl<'a, T: 'a> Copy for OutlivesToken<'a, T>`).
-    /// `Some(InstCopy::Yes)` proves `ty: Copy`; `Some(InstCopy::No)` proves `ty: !Copy`;
-    /// `Some(InstCopy::IfOutlives(obs))` proves `ty: Copy` iff every outlives obligation in `obs`
-    /// holds on the place's live origins; `Some(InstCopy::Unknown)` reports an incomplete or
-    /// budget-exhausted proof and refuses the body instead of falling back to derive-style checks;
-    /// `None` falls back to checking every generic argument.
-    fn inst_is_copy(&self, _ty: PTy) -> blaze_query::Answer<InstCopy<'_>, blaze_borrow::HeadNeed> {
-        blaze_query::Answer::absent()
-    }
-    /// For each generic argument of `adt` (the record's argument list, as
-    /// [`Facts::copy_args`] counts it), whether `adt`'s drop glue drops a value of that
-    /// argument: `[false]` for `slice::Iter<'a, T>` (holds `NonNull<T>`, `*const T`,
-    /// `PhantomData<&'a T>`), `[true]` for `Option<T>`. Read only when
-    /// [`AdtFacts::needs_drop`] is `false`. `None`: not read; every argument is taken as
-    /// dropped and the step noted ([`Form::DropFactUnread`], [`Lowered::coarse`]). A row of
-    /// another length than the type's arguments is refused ([`Form::DropFactUnaligned`]).
-    fn drop_args(&self, _adt: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
-        blaze_query::Answer::absent()
-    }
-    /// Whether the instantiated type `ty` (in the body's own `PTys` table) actually needs drop,
-    /// overriding an ADT's uninstantiated structural `needs_drop: true` (e.g. `Flatten<I>` or
-    /// `Split<'a, P>` whose generic `PNode::Alias` field resolves to a non-dropping type at this
-    /// concrete instantiation). Only consulted when `f.needs_drop && !f.drop_impl`.
-    /// `None`: not known; taken as `true` and the step noted ([`Form::DropFactUnread`],
-    /// [`Lowered::coarse`]).
-    fn inst_needs_drop(&self, _ty: PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
-        blaze_query::Answer::absent()
-    }
-    /// For each generic argument of `adt`, whether dropping `adt` may directly inspect arbitrary
-    /// lifetimes inside that argument via a non-`#[may_dangle]` `Drop` impl (RFC 1327):
-    /// `[true]` for `BufWriter<W>` (and `struct Outer<W>(BufWriter<W>)`), `[false, true]` for
-    /// `Arc<T, A>` / `Vec<T, A>` / `Box<T, A>` (`#[may_dangle] T`), `[false, false]` for
-    /// `Map<S, F>` (holds `Arc<F>`). `None`: not read; every dropped argument is taken as
-    /// strict (but a `Box`'s `#[may_dangle] T`) and the step noted ([`Form::DropFactUnread`],
-    /// [`Lowered::coarse`]): taking it as glue could accept an invalid drop. A row of another
-    /// length than the type's arguments is refused ([`Form::DropFactUnaligned`]).
-    fn drop_strict(&self, _adt: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
-        blaze_query::Answer::absent()
-    }
-    /// For each declared lifetime parameter `0..lifetimes` of `adt`, whether dropping `adt` may
-    /// observe that lifetime (via a `Drop` impl, a dropping field whose drop observes it, a
-    /// strict `Drop` arg, or a trait object/opaque/alias in a dropping field). `None` for an ADT
-    /// with a `Drop` impl: every lifetime observed, RFC 1327's rule for a lifetime that is not
-    /// `#[may_dangle]` (the answerer does not read `#[may_dangle]` on lifetimes yet). `None` for
-    /// structural drop glue: not read; every lifetime taken as observed and the step noted
-    /// ([`Form::DropFactUnread`], [`Lowered::coarse`]). A row of another length than the ADT's
-    /// lifetimes is refused ([`Form::DropFactUnaligned`]).
-    fn drop_lifetimes(&self, _adt: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
-        blaze_query::Answer::absent()
-    }
-    /// The number of fields of `variant`.
-    fn field_count(&self, adt: ItemKey, variant: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
-    /// Whether the body's generic parameter `index` is bounded by `Copy`.
-    fn param_copy(&self, index: u32) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
-    /// Whether a projection `PNode::Alias` in this body is bounded by `Copy` (via its
-    /// associated type item's bounds or the body owner's `where` clauses).
-    fn alias_copy(&self, _alias: PTy) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
-        blaze_query::Answer::absent()
-    }
-}
-
-/// One extra outlives obligation required by an instantiated ADT's `Copy` impl beyond what the
-/// ADT's own well-formedness guarantees (e.g. `impl<'a, T: 'a> Copy for OutlivesToken<'a, T>` or
-/// `impl<'a, T: Marker<'a>> Copy for Marked<'a, T>`).
-/// A lifetime index of `u32::MAX` denotes `'static`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CopyOutlives {
-    /// ADT lifetime slot `long` must outlive ADT lifetime slot `short`.
-    Region { long: u32, short: u32 },
-    /// ADT lifetime slot `long` inside a `fn(...)` pointer must outlive ADT lifetime slot `short`
-    /// unless `long` is a higher-ranked late-bound `fn`-pointer origin (`is_fn_ptr_late_origin`).
-    FnPtrRegion { long: u32, short: u32 },
-    /// Every origin and type parameter inside ADT type argument `arg` must outlive ADT lifetime
-    /// slot `region`.
-    Arg { arg: u32, region: u32 },
-    /// ADT lifetime slot `slot` must equal the enclosing owner's region `owner_region` (`u32::MAX`
-    /// for `'static`, else `Region::Param(owner_region)`).
-    SlotEqOwner { slot: u32, owner_region: u32 },
-    /// Enclosing owner type parameter `param` must outlive ADT lifetime slot `region` (`u32::MAX`
-    /// for `'static`).
-    Param { param: u32, region: u32 },
-}
-
-/// Instantiated `Copy` answer for [`Facts::inst_is_copy`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InstCopy<'a> {
-    /// Proved `Copy` unconditionally for this instantiation.
-    Yes,
-    /// Proved not `Copy` for this instantiation.
-    No,
-    /// All non-outlives clauses hold; `Copy` holds iff every obligation holds on the place's live
-    /// origins and the body's known outlives bounds.
-    IfOutlives(&'a [CopyOutlives]),
-    /// Conditional `Copy` evaluation hit an incomplete fact or solver bound; lowering refuses the
-    /// body with [`Form::Bound`] rather than falling back to derive-style argument checking.
-    Unknown,
-}
-
 /// Which check of a signature's laying refused it ([`Form::SigPositionsUnaligned`]). `input`:
 /// the parameter's index, `None` for the return type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -974,18 +536,6 @@ pub enum Form {
     DropFactUnaligned { adt: ItemKey, fact: DropFact, row: u32, args: u32 },
 }
 
-/// Which drop fact of an ADT ([`Form::DropFactUnread`], [`Form::DropFactUnaligned`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum DropFact {
-    /// [`Facts::drop_args`].
-    Args,
-    /// [`Facts::drop_strict`].
-    Strict,
-    /// [`Facts::drop_lifetimes`].
-    Lifetimes,
-    /// [`Facts::inst_needs_drop`] of a type of the ADT.
-    Instance,
-}
 
 /// Which relation of the lowering made positions equal that Rust's rule does not
 /// ([`Form::Unified`]). Each is a superset of the exact relation, recorded so that a finding it
@@ -1665,55 +1215,6 @@ struct Target {
     temps: u32,
 }
 
-/// Inline work stack for type walks (`npos_positions`, `positions_all_opaque`, `is_copy`,
-/// `needs_drop`): zero heap allocation up to depth 16, spilling to an explicit-allocator `Vec`
-/// only past 16.
-pub struct TyStack<A: Allocator> {
-    inline: [PTy; 16],
-    len: usize,
-    spill: Vec<PTy, A>,
-}
-
-impl<A: Allocator> TyStack<A> {
-    #[inline]
-    pub fn new(root: PTy, alloc: A) -> Self {
-        let mut inline = [PTy(0); 16];
-        inline[0] = root;
-        Self { inline, len: 1, spill: Vec::new_in(alloc) }
-    }
-
-    #[inline]
-    pub fn push(&mut self, t: PTy) {
-        if self.spill.is_empty() && self.len < self.inline.len() {
-            self.inline[self.len] = t;
-            self.len += 1;
-        } else {
-            self.spill.push(t);
-        }
-    }
-
-    #[inline]
-    pub fn extend_from_slice(&mut self, slice: &[PTy]) {
-        if self.spill.is_empty() && self.len + slice.len() <= self.inline.len() {
-            self.inline[self.len..self.len + slice.len()].copy_from_slice(slice);
-            self.len += slice.len();
-        } else {
-            self.spill.extend_from_slice(slice);
-        }
-    }
-
-    #[inline]
-    pub fn pop(&mut self) -> Option<PTy> {
-        if let Some(t) = self.spill.pop() {
-            return Some(t);
-        }
-        if self.len > 0 {
-            self.len -= 1;
-            return Some(self.inline[self.len]);
-        }
-        None
-    }
-}
 
 /// Inline LIFO work stack: zero heap allocation up to depth `N`, spilling to an explicit-allocator
 /// `Vec` only past `N`.
@@ -2000,439 +1501,6 @@ impl<A: Allocator + Copy> CallDoneScratch<A> {
     }
 }
 
-/// Builds a dense O(1) first-match index table (`u32::MAX` sentinel) from a column of row ids.
-pub fn index_rows<T: Copy, A: Allocator>(col: &[T], len: usize, ix: impl Fn(T) -> usize, alloc: A) -> Vec<u32, A> {
-    if col.is_empty() {
-        return Vec::new_in(alloc);
-    }
-    let mut table = Vec::from_elem_in(u32::MAX, len, alloc);
-    for (i, &k) in col.iter().enumerate() {
-        if let Some(slot) = table.get_mut(ix(k))
-            && *slot == u32::MAX
-        {
-            *slot = i as u32;
-        }
-    }
-    table
-}
-
-/// Why a type walk in [`pty_is_copy`] stopped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CopyWalkError {
-    /// A type id, list id, or closure capture record was out of range.
-    Malformed,
-    /// An ADT's [`AdtFacts`] were missing from [`Facts::adt`].
-    UnknownAdt,
-    /// The type walk passed `MOST_POSITIONS`.
-    Bound,
-    /// [`Facts::copy_args`] returned a mask whose length did not match the ADT's type arguments.
-    CopyArgsUnaligned { adt: ItemKey },
-}
-
-/// How [`pty_is_copy`] checks an ADT's generic arguments once [`AdtFacts::copy`] holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdtCopyArgs {
-    /// Require every type argument of the ADT to be `Copy`.
-    All,
-    /// Consult [`Facts::copy_args`] to check only the arguments bounded by the ADT's `Copy` impl.
-    Facts,
-}
-
-/// How [`pty_is_copy`] treats `PNode::Closure` nodes.
-#[derive(Clone, Copy)]
-pub enum ClosureCopy<'a, 'c> {
-    /// Closures are not `Copy` (body lowering).
-    Never,
-    /// A closure of `owner` is `Copy` if it captures nothing by mutable reference and every
-    /// by-value capture's type is `Copy`, using the precomputed CSR index over `ck.captures`
-    /// (flow lowering).
-    ByValueCaptures {
-        owner: ItemKey,
-        ck: &'a Checked<'c>,
-        cap_offsets: &'a [u32],
-        cap_rows: &'a [u32],
-    },
-}
-
-/// Memo table, facts, and allocator for [`pty_is_copy`].
-pub struct CopyWalk<'a, 'c, F: Facts, A: Allocator + Copy> {
-    pub facts: &'a F,
-    pub copy_memo: &'a [core::cell::Cell<u8>],
-    pub adt_args: AdtCopyArgs,
-    pub closures: ClosureCopy<'a, 'c>,
-    pub alloc: A,
-}
-
-/// Whether a value of `root` is `Copy`, memoized in `walk.copy_memo`
-/// (`0` = unknown, `1` = false, `2` = true).
-pub fn pty_is_copy<'a, 'c, F: Facts, A: Allocator + Copy, E>(
-    walk: CopyWalk<'a, 'c, F, A>,
-    root: PTy,
-    node: impl Fn(PTy) -> Option<PNode>,
-    list: impl Fn(List) -> Option<&'a [PTy]>,
-    on_err: impl Fn(CopyWalkError) -> E,
-) -> Result<bool, E> {
-    let root_ix = root.0 as usize;
-    if let Some(cell) = walk.copy_memo.get(root_ix) {
-        let v = cell.get();
-        if v != 0 {
-            return Ok(v == 2);
-        }
-    }
-    let quick = match node(root).ok_or_else(|| on_err(CopyWalkError::Malformed))? {
-        PNode::Bool
-        | PNode::Char
-        | PNode::Int(_)
-        | PNode::Uint(_)
-        | PNode::Float(_)
-        | PNode::Never
-        | PNode::Ptr(..)
-        | PNode::FnDef(..)
-        | PNode::FnPtr(..)
-        | PNode::ConstValue { .. }
-        | PNode::ConstParam(_)
-        | PNode::Ref(Mutbl::Not, _) => Some(true),
-        PNode::Ref(Mutbl::Mut, _) | PNode::OutRef(_) => Some(false),
-        PNode::Param(i) => Some(fact_or_none(walk.facts.param_copy(i)).is_some()),
-        PNode::Alias { .. } | PNode::Opaque(..) => Some(fact_or_none(walk.facts.alias_copy(root)).is_some()),
-        PNode::Tuple(l) | PNode::Record(_, l) | PNode::Union(l) if l.len == 0 => Some(true),
-        PNode::Tuple(_) | PNode::Record(..) | PNode::Union(_) | PNode::Array(..) | PNode::Pat(..) | PNode::Adt(..) => None,
-        PNode::Closure { owner, .. } => match walk.closures {
-            ClosureCopy::ByValueCaptures { owner: body_owner, .. } if owner == body_owner => None,
-            _ => Some(false),
-        },
-        _ => Some(false),
-    };
-    if let Some(ans) = quick {
-        if let Some(cell) = walk.copy_memo.get(root_ix) {
-            cell.set(if ans { 2 } else { 1 });
-        }
-        return Ok(ans);
-    }
-    let set_false = || -> Result<bool, E> {
-        if let Some(rc) = walk.copy_memo.get(root_ix) {
-            rc.set(1);
-        }
-        Ok(false)
-    };
-    let mut stack = TyStack::new(root, walk.alloc);
-    let mut steps = 0u32;
-    while let Some(t) = stack.pop() {
-        steps += 1;
-        if steps > MOST_POSITIONS {
-            return Err(on_err(CopyWalkError::Bound));
-        }
-        if let Some(cell) = walk.copy_memo.get(t.0 as usize) {
-            let v = cell.get();
-            if v == 1 {
-                return set_false();
-            }
-            if v == 2 {
-                continue;
-            }
-        }
-        match node(t).ok_or_else(|| on_err(CopyWalkError::Malformed))? {
-            PNode::Bool
-            | PNode::Char
-            | PNode::Int(_)
-            | PNode::Uint(_)
-            | PNode::Float(_)
-            | PNode::Never
-            | PNode::Ptr(..)
-            | PNode::FnDef(..)
-            | PNode::FnPtr(..)
-            | PNode::ConstValue { .. }
-            | PNode::ConstParam(_)
-            | PNode::Ref(Mutbl::Not, _) => {}
-            PNode::Ref(Mutbl::Mut, _) | PNode::OutRef(_) => return set_false(),
-            PNode::Tuple(l) | PNode::Record(_, l) | PNode::Union(l) => {
-                let s = list(l).ok_or_else(|| on_err(CopyWalkError::Malformed))?;
-                stack.extend_from_slice(s);
-            }
-            PNode::Array(i, _) | PNode::Pat(i, _) => stack.push(i),
-            PNode::Adt(k, l) => {
-                let f = fact_or_none(walk.facts.adt(k)).ok_or_else(|| on_err(CopyWalkError::UnknownAdt))?;
-                if !f.copy {
-                    return set_false();
-                }
-                // The type is `Copy` when the arguments its `Copy` impl bounds are (the
-                // Reference, "Copy": an impl's bounds decide; `impl<T: ?Sized> Copy for
-                // NonNull<T>` bounds none, so `NonNull<Header>` is `Copy` and
-                // `(head.release)(job.0)` after `job.0.as_ref()` reads a copy, task/threads.rs
-                // `run_lent`). Unread: every argument, the derive's rule.
-                let args = list(l).ok_or_else(|| on_err(CopyWalkError::Malformed))?;
-                match walk.adt_args {
-                    AdtCopyArgs::All => stack.extend_from_slice(args),
-                    AdtCopyArgs::Facts => match fact_or_none(walk.facts.copy_args(k)) {
-                        None => match fact_or_none(walk.facts.inst_is_copy(t)) {
-                            Some(InstCopy::Yes) => {}
-                            Some(InstCopy::No | InstCopy::IfOutlives(_)) => return set_false(),
-                            Some(InstCopy::Unknown) => return Err(on_err(CopyWalkError::Bound)),
-                            None => stack.extend_from_slice(args),
-                        },
-                        Some(need) if need.len() == args.len() => {
-                            for (&a, &req) in args.iter().zip(need.iter()) {
-                                if req {
-                                    stack.push(a);
-                                }
-                            }
-                        }
-                        Some(_) => return Err(on_err(CopyWalkError::CopyArgsUnaligned { adt: k })),
-                    },
-                }
-            }
-            PNode::Param(i) => {
-                if !fact_or_none(walk.facts.param_copy(i)).is_some() {
-                    return set_false();
-                }
-            }
-            PNode::Alias { .. } | PNode::Opaque(..) => {
-                if !fact_or_none(walk.facts.alias_copy(t)).is_some() {
-                    return set_false();
-                }
-            }
-            // A closure of this body (the Reference, "Closure types", "Other traits": a
-            // closure is `Copy` when it captures nothing by mutable reference and every value
-            // it captures by value is `Copy`). A shared capture is a `&T`, `Copy`. tempo
-            // prover connection.rs:123 `let invalid = |..| ..; a.ok_or_else(invalid)?;
-            // b.map_err(invalid)?`: the second use read a moved closure (E0382).
-            PNode::Closure { owner, ordinal, .. } => match walk.closures {
-                ClosureCopy::ByValueCaptures { owner: body_owner, ck, cap_offsets, cap_rows } if owner == body_owner => {
-                    let Some(&ce) = ck.closures.column::<0>().get(ordinal as usize) else {
-                        return Err(on_err(CopyWalkError::Malformed));
-                    };
-                    let _ = (cap_offsets, cap_rows);
-                    for f in ck.env_fields_by::<blaze_typeck::Places>(ce) {
-                        match f.how {
-                            blaze_typeck::CaptureKind::ByRef => {}
-                            blaze_typeck::CaptureKind::ByMutRef => return set_false(),
-                            blaze_typeck::CaptureKind::ByValue => match f.place_ty(ck) {
-                                Some(ct) => stack.push(ct),
-                                None => return Err(on_err(CopyWalkError::Malformed)),
-                            },
-                        }
-                    }
-                }
-                _ => return set_false(),
-            },
-            _ => return set_false(),
-        }
-    }
-    if let Some(rc) = walk.copy_memo.get(root_ix) {
-        rc.set(2);
-    }
-    Ok(true)
-}
-
-/// Why a type walk in [`pty_needs_drop`] stopped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DropWalkError {
-    /// A type id, list id, or closure capture record was out of range.
-    Malformed,
-    /// An ADT's [`AdtFacts`] were missing from [`Facts::adt`].
-    UnknownAdt,
-    /// The type walk passed `MOST_POSITIONS`.
-    Bound,
-}
-
-/// How [`pty_needs_drop`] treats `PNode::Closure` nodes.
-#[derive(Clone, Copy)]
-pub enum ClosureDrop<'a, 'c> {
-    /// Closures do not need drop (flow lowering).
-    Ignore,
-    /// A closure of `owner` needs drop if any of its by-value captures in `ck` does; a
-    /// closure of another body conservatively needs drop (body lowering).
-    ByValueCaptures { owner: ItemKey, ck: &'a Checked<'c> },
-}
-
-/// Memo tables, facts, and allocator for [`pty_needs_drop`].
-pub struct DropWalk<'a, 'c, F: Facts, A: Allocator + Copy> {
-    pub facts: &'a F,
-    pub copy_memo: &'a [core::cell::Cell<u8>],
-    pub drop_memo: &'a [core::cell::Cell<u8>],
-    pub closures: ClosureDrop<'a, 'c>,
-    pub alloc: A,
-}
-
-/// Whether dropping a value of `root` may run code, memoized in `walk.drop_memo`
-/// (`0` = unknown, `1` = false, `2` = true). A drop fact not answered
-/// ([`Facts::drop_args`], [`Facts::inst_needs_drop`]) is taken as "drops", unnoted: this is
-/// drop elaboration's question (blaze-body-lower), where a drop of a value that needs none runs
-/// empty glue and changes no program's behaviour. The borrow lowering, where "drops" reads
-/// regions, asks [`pty_needs_drop_noting`].
-pub fn pty_needs_drop<'a, 'c, F: Facts, A: Allocator + Copy, E>(
-    walk: DropWalk<'a, 'c, F, A>,
-    root: PTy,
-    is_copy: impl FnOnce() -> Result<bool, E>,
-    node: impl Fn(PTy) -> Option<PNode>,
-    list: impl Fn(List) -> Option<&'a [PTy]>,
-    on_err: impl Fn(DropWalkError) -> E,
-) -> Result<bool, E> {
-    pty_needs_drop_noting(walk, root, is_copy, node, list, on_err, |_, _| {})
-}
-
-/// [`pty_needs_drop`], calling `unread(adt, fact)` each time an unanswered drop fact of `adt`
-/// is taken as "drops" (the stricter reading), so the caller can note it. A [`Facts::drop_args`]
-/// row of another length than the ADT's arguments is [`DropWalkError::Malformed`].
-pub fn pty_needs_drop_noting<'a, 'c, F: Facts, A: Allocator + Copy, E>(
-    walk: DropWalk<'a, 'c, F, A>,
-    root: PTy,
-    is_copy: impl FnOnce() -> Result<bool, E>,
-    node: impl Fn(PTy) -> Option<PNode>,
-    list: impl Fn(List) -> Option<&'a [PTy]>,
-    on_err: impl Fn(DropWalkError) -> E,
-    unread: impl Fn(ItemKey, DropFact),
-) -> Result<bool, E> {
-    let root_ix = root.0 as usize;
-    if let Some(cell) = walk.drop_memo.get(root_ix) {
-        let v = cell.get();
-        if v != 0 {
-            return Ok(v == 2);
-        }
-    }
-    if is_copy()? {
-        if let Some(cell) = walk.drop_memo.get(root_ix) {
-            cell.set(1);
-        }
-        return Ok(false);
-    }
-    let quick = match node(root).ok_or_else(|| on_err(DropWalkError::Malformed))? {
-        PNode::Tuple(l) | PNode::Record(_, l) | PNode::Union(l) if l.len == 0 => Some(false),
-        PNode::Tuple(_) | PNode::Record(..) | PNode::Union(_) | PNode::Array(..) | PNode::Pat(..) | PNode::Adt(..) => None,
-        PNode::Param(_)
-        | PNode::Alias { .. }
-        | PNode::Opaque(..)
-        | PNode::Dynamic(_)
-        | PNode::Future(..)
-        | PNode::Coroutine { .. } => Some(true),
-        PNode::Closure { owner, .. } => match walk.closures {
-            ClosureDrop::Ignore => Some(false),
-            ClosureDrop::ByValueCaptures { owner: body_owner, .. } => {
-                if owner != body_owner {
-                    Some(true)
-                } else {
-                    None
-                }
-            }
-        },
-        _ => Some(false),
-    };
-    if let Some(ans) = quick {
-        if let Some(cell) = walk.drop_memo.get(root_ix) {
-            cell.set(if ans { 2 } else { 1 });
-        }
-        return Ok(ans);
-    }
-    let mut stack = TyStack::new(root, walk.alloc);
-    let mut steps = 0u32;
-    while let Some(t) = stack.pop() {
-        steps += 1;
-        if steps > MOST_POSITIONS {
-            return Err(on_err(DropWalkError::Bound));
-        }
-        let t_ix = t.0 as usize;
-        if let Some(cell) = walk.drop_memo.get(t_ix) {
-            let v = cell.get();
-            if v == 2 {
-                if let Some(rc) = walk.drop_memo.get(root_ix) {
-                    rc.set(2);
-                }
-                return Ok(true);
-            }
-            if v == 1
-                && walk.copy_memo.get(t_ix).is_some_and(|c| c.get() == 1)
-            {
-                continue;
-            }
-        }
-        match node(t).ok_or_else(|| on_err(DropWalkError::Malformed))? {
-            PNode::Tuple(l) | PNode::Record(_, l) | PNode::Union(l) => {
-                let s = list(l).ok_or_else(|| on_err(DropWalkError::Malformed))?;
-                stack.extend_from_slice(s);
-            }
-            PNode::Array(i, _) | PNode::Pat(i, _) => stack.push(i),
-            PNode::Adt(k, l) => {
-                let f = fact_or_none(walk.facts.adt(k)).ok_or_else(|| on_err(DropWalkError::UnknownAdt))?;
-                if f.needs_drop {
-                    if !f.drop_impl {
-                        match fact_or_none(walk.facts.inst_needs_drop(t)) {
-                            Some(false) => continue,
-                            Some(true) => {}
-                            None => unread(k, DropFact::Instance),
-                        }
-                    }
-                    if let Some(rc) = walk.drop_memo.get(root_ix) {
-                        rc.set(2);
-                    }
-                    return Ok(true);
-                }
-                if f.union && !f.drop_impl {
-                    continue;
-                }
-                let s = list(l).ok_or_else(|| on_err(DropWalkError::Malformed))?;
-                match fact_or_none(walk.facts.drop_args(k)) {
-                    Some(need) if need.len() == s.len() => {
-                        for (&a, &drops) in s.iter().zip(need.iter()) {
-                            if drops {
-                                stack.push(a);
-                            }
-                        }
-                    }
-                    Some(_) => return Err(on_err(DropWalkError::Malformed)),
-                    None => {
-                        if !s.is_empty() {
-                            unread(k, DropFact::Args);
-                        }
-                        stack.extend_from_slice(s);
-                    }
-                }
-            }
-            // A future holds its captures and its saved values: dropping it may run code.
-            PNode::Param(_)
-            | PNode::Alias { .. }
-            | PNode::Opaque(..)
-            | PNode::Dynamic(_)
-            | PNode::Future(..)
-            | PNode::Coroutine { .. } => {
-                if let Some(rc) = walk.drop_memo.get(root_ix) {
-                    rc.set(2);
-                }
-                return Ok(true);
-            }
-            // A closure of this body holds its by-value captures; one of another body is
-            // not known here, and its `Drop` row stays for elaboration to judge.
-            PNode::Closure { owner, ordinal, .. } => {
-                if let ClosureDrop::ByValueCaptures { owner: body_owner, ck } = walk.closures {
-                    if owner != body_owner {
-                        if let Some(rc) = walk.drop_memo.get(root_ix) {
-                            rc.set(2);
-                        }
-                        return Ok(true);
-                    }
-                    let Some(&c) = ck.closures.column::<0>().get(ordinal as usize) else {
-                        return Err(on_err(DropWalkError::Malformed));
-                    };
-                    // Its by-value environment fields (blaze-typeck env_fields.rs): a whole
-                    // binding's type, or a captured place's (`x.a` by value holds `x.a` only).
-                    for f in ck.env_fields_by::<blaze_typeck::Places>(c) {
-                        if f.how == blaze_typeck::CaptureKind::ByValue {
-                            match f.place_ty(ck) {
-                                Some(ct) => stack.push(ct),
-                                None => return Err(on_err(DropWalkError::Malformed)),
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(rc) = walk.drop_memo.get(root_ix) {
-        rc.set(1);
-    }
-    Ok(false)
-}
-
 /// One body's lowering. `R` is the call rule (rule 78, D156: one_call.rs); a lowering named
 /// without it is production's ([`one_call::Production`]).
 struct Lower<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule = one_call::Production> {
@@ -2557,7 +1625,7 @@ struct Lower<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule = one_
     points: Vec<ExprId, A>,
     /// Per local: what it stands for (identity.rs): the one table of identities, emitted in
     /// `LoweredAsync::identity`.
-    identity: Vec<Identity, A>,
+    identity: Vec<LocalKind, A>,
     /// The linearity check's tables (linear.rs [`linear::Hooks`]): `Some` only when the check
     /// lowers the body ([`linear::check_linear`]); every other lowering writes none.
     lin: Option<linear::Hooks<A>>,
@@ -3581,9 +2649,9 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
         self.set_local(l, t, start, n);
         // identity.rs: every local named; a site with a sharper key renames it (`name_local`).
         let identity = match at {
-            Some(Local(0)) => Identity::Return,
-            Some(a) => Identity::Arg(a.0),
-            None => Identity::Temp(e, Role::Value),
+            Some(Local(0)) => LocalKind::Return,
+            Some(a) => LocalKind::Arg(a.0),
+            None => LocalKind::Temp(e, Role::Value),
         };
         self.name_local(l, identity);
         Ok(l)
@@ -3591,10 +2659,10 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
 
     /// Names local `l` in the table of identities (identity.rs; `LoweredAsync::identity`).
     /// Rows not yet named hold `Return` until their `new_local_with` names them.
-    fn name_local(&mut self, l: Local, id: Identity) {
+    fn name_local(&mut self, l: Local, id: LocalKind) {
         let i = l.0 as usize;
         if self.identity.len() <= i {
-            self.identity.resize(i + 1, Identity::Return);
+            self.identity.resize(i + 1, LocalKind::Return);
         }
         self.identity[i] = id;
     }
@@ -4621,7 +3689,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
         let start = self.origs.len() as u32;
         self.origs.push(o_s);
         self.set_local(t_s, TyD { wrap: Some(Mutbl::Not), ty: pty.ty }, start, 1);
-        self.name_local(t_s, Identity::Temp(e, Role::Borrow));
+        self.name_local(t_s, LocalKind::Temp(e, Role::Borrow));
         self.b.borrow(self.place_of(t_s), BorrowKind::Shared, p_shared, o_s, self.span(e));
         self.b.subset(o_s, primary_origin);
         let p_mut = self.project_fields(p, mut_mask);
@@ -6489,7 +5557,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
                     At::Const => return self.refuse(Form::Malformed, e),
                 };
                 let t = self.new_local_with(TyD { wrap: Some(Mutbl::Not), ty: pty.ty }, false, None, e)?;
-                self.name_local(t, Identity::Temp(e, Role::Borrow));
+                self.name_local(t, LocalKind::Temp(e, Role::Borrow));
                 self.b.stmt(StmtKind::StorageLive(t), self.span(e));
                 self.vars.push(t);
                 self.borrow(p, pty, BorrowKind::Shallow, t, e)?;
@@ -6860,7 +5928,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
         // `StmtKind::Suspend` and not kept live across the suspension boundary.
         let req_op = self.operand(v, e)?;
         let sink = self.new_local_with(TyD { wrap: Some(Mutbl::Not), ty: v.ty.ty }, false, None, e)?;
-        self.name_local(sink, Identity::Temp(e, Role::Value));
+        self.name_local(sink, LocalKind::Temp(e, Role::Value));
         self.b.stmt(StmtKind::StorageLive(sink), span);
         let sp = self.place_of(sink);
         self.b.call(&[req_op], sp, span);
@@ -6880,7 +5948,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
         // Resume path: bind the resumed answer value.
         self.b.start(resume);
         let r = self.new_local_with(out, false, None, e)?;
-        self.name_local(r, Identity::Temp(e, Role::Result));
+        self.name_local(r, LocalKind::Temp(e, Role::Result));
         self.b.stmt(StmtKind::StorageLive(r), span);
         let rp = self.place_of(r);
         self.b.call(&[], rp, span);
@@ -7646,7 +6714,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
                 AdjustKind::Borrow { raw: true, .. } => {
                     let p = self.as_place(v, e)?;
                     let t = self.temp(out, e)?;
-                    self.name_local(t, Identity::Temp(e, Role::Borrow));
+                    self.name_local(t, LocalKind::Temp(e, Role::Borrow));
                     let tp = self.place_of(t);
                     self.b.aggregate(tp, &[Operand::Copy(p)], self.span(e));
                     Val { at: At::Place(tp), ty: out }
@@ -7672,7 +6740,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
                 AdjustKind::Borrow { mutbl, two_phase, raw: false } => {
                     let p = self.as_place(v, e)?;
                     let t = self.temp(out, e)?;
-                    self.name_local(t, Identity::Temp(e, Role::Borrow));
+                    self.name_local(t, LocalKind::Temp(e, Role::Borrow));
                     let kind = match (mutbl, two_phase) {
                         (Mutbl::Not, _) => BorrowKind::Shared,
                         (Mutbl::Mut, true) => BorrowKind::TwoPhase,
@@ -7798,7 +6866,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
         }
         let mutbl = if m { Mutbl::Mut } else { Mutbl::Not };
         let bt = self.temp(TyD { wrap: Some(mutbl), ty: v.ty.ty }, e)?;
-        self.name_local(bt, Identity::Temp(e, Role::Borrow));
+        self.name_local(bt, LocalKind::Temp(e, Role::Borrow));
         // An immutable `static` item (`static S: LazyLock<Mutex<T>>`) lives in `'static` storage
         // directly, and a promoted `Freeze` non-drop `const`/rvalue (`&*TEST_DATA`,
         // `Checked::promoted`) is promoted to a `'static` slot: `Deref::deref(&x)` borrows
@@ -7815,7 +6883,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
             self.borrow(p, v.ty, kind, bt, e)?;
         }
         let rt = self.temp(TyD { wrap: Some(mutbl), ty: out.ty }, e)?;
-        self.name_local(rt, Identity::Temp(e, Role::Result));
+        self.name_local(rt, LocalKind::Temp(e, Role::Result));
         let (bp, rp) = (self.place_of(bt), self.place_of(rt));
         let op = if m { Operand::Move(bp) } else { Operand::Copy(bp) };
         self.b.call(&[op], rp, self.span(e));
@@ -9153,7 +8221,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
         // operand: the base temporary it borrows lives as the result does (`mark_extended`).
         let mutbl = if m { Mutbl::Mut } else { Mutbl::Not };
         let bt = self.temp(TyD { wrap: Some(mutbl), ty: base.ty.ty }, e)?;
-        self.name_local(bt, Identity::Temp(e, Role::Borrow));
+        self.name_local(bt, LocalKind::Temp(e, Role::Borrow));
         if static_base {
             // Shared indexing of an immutable `static` or promotable constant (e.g. `&[][..]`)
             // borrows `'static` storage directly, as `deref_done` does for `Deref::deref(&S)`.
@@ -9168,7 +8236,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
         }
         let iop = self.operand(idx, e)?;
         let rt = self.temp(TyD { wrap: Some(mutbl), ty: ty.ty }, e)?;
-        self.name_local(rt, Identity::Temp(e, Role::Result));
+        self.name_local(rt, LocalKind::Temp(e, Role::Result));
         let (btp, rp) = (self.place_of(bt), self.place_of(rt));
         let bop = if m { Operand::Move(btp) } else { Operand::Copy(btp) };
         self.b.call(&[bop, iop], rp, self.span(e));
@@ -9811,7 +8879,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
                         UsingPassMode::Borrow { mutbl } => {
                             let target_d = TyD::of(arg.target_ty);
                             let tmp = self.temp(target_d, e)?;
-                            self.name_local(tmp, Identity::Temp(e, Role::Borrow));
+                            self.name_local(tmp, LocalKind::Temp(e, Role::Borrow));
                             let kind = match mutbl {
                                 Mutbl::Not => BorrowKind::Shared,
                                 Mutbl::Mut => BorrowKind::Mut,
@@ -9834,7 +8902,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
                             )?;
                             let target_d = TyD::of(arg.target_ty);
                             let tmp = self.temp(target_d, e)?;
-                            self.name_local(tmp, Identity::Temp(e, Role::Borrow));
+                            self.name_local(tmp, LocalKind::Temp(e, Role::Borrow));
                             let kind = match mutbl {
                                 Mutbl::Not => BorrowKind::Shared,
                                 Mutbl::Mut => BorrowKind::Mut,
@@ -9861,11 +8929,11 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
                                 (pl, lt)
                             };
                             let bt = self.temp(TyD { wrap: Some(Mutbl::Not), ty: provider_ty.ty }, e)?;
-                            self.name_local(bt, Identity::Temp(e, Role::Borrow));
+                            self.name_local(bt, LocalKind::Temp(e, Role::Borrow));
                             self.borrow(provider_place, provider_ty, BorrowKind::Shared, bt, e)?;
                             let target_d = TyD::of(arg.target_ty);
                             let rt = self.temp(target_d, e)?;
-                            self.name_local(rt, Identity::Temp(e, Role::Result));
+                            self.name_local(rt, LocalKind::Temp(e, Role::Result));
                             let (bp, rp) = (self.place_of(bt), self.place_of(rt));
                             self.b.call(&[Operand::Copy(bp)], rp, self.span(e));
                             let (bi, ri) = (self.info(bp), self.info(rp));
@@ -13687,7 +12755,7 @@ impl<'b, 'c, F: Facts, A: Allocator + Copy, R: one_call::CallRule> Lower<'b, 'c,
                             None => return self.refuse_pat(Form::Malformed, p),
                         };
                         let l = self.new_local_with(lt, false, None, self.body.root)?;
-                        self.name_local(l, Identity::Binding(p));
+                        self.name_local(l, LocalKind::Binding(p));
                         self.set_pat_local(p, l.0);
                         self.b.stmt(StmtKind::StorageLive(l), self.pat_span(p));
                         self.vars.push(l);

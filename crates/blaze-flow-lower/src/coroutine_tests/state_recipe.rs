@@ -18,7 +18,7 @@ use blaze_typeck::fixture::Bb;
 use blaze_typeck::{ExprId, Mutbl, PNode, PTy, UintTy};
 
 use super::{Case, adt_ty, borrow_across, case, lowered};
-use crate::identity::{Identity, Role};
+use blaze_body::{LocalKind, Role};
 use crate::state_recipe::{StateRecipe, state_recipe};
 
 /// The recipe of case `k`'s block.
@@ -56,7 +56,7 @@ fn a_local_borrowed_across_an_await_is_saved() {
     let recipe = recipe_of(&k);
     let u8_ = u8_ty(&k.c).expect("the fixture has u8");
     assert!(
-        recipe.saved.iter().any(|s| s.ty == u8_ && s.wrap.is_none() && matches!(s.identity, Identity::Binding(_))),
+        recipe.saved.iter().any(|s| s.ty == u8_ && s.wrap.is_none() && matches!(s.identity, LocalKind::Binding(_))),
         "x: u8 is borrowed across the await, so it is saved: {:?}",
         recipe.saved
     );
@@ -77,7 +77,7 @@ fn a_temporary_across_an_await_is_saved() {
     let recipe = recipe_of(&k);
     let rc = adt_ty(&k.c, k.it.rc).expect("the fixture has Rc<i32>");
     assert!(
-        recipe.saved.iter().any(|s| s.ty == rc && matches!(s.identity, Identity::Temp(_, Role::Value))),
+        recipe.saved.iter().any(|s| s.ty == rc && matches!(s.identity, LocalKind::Temp(_, Role::Value))),
         "the Rc<i32> temporary is held across the await: {:?}",
         recipe.saved
     );
@@ -97,7 +97,7 @@ fn the_awaitee_is_saved_and_the_pin_is_not() {
         .saved
         .iter()
         .filter_map(|s| match s.identity {
-            Identity::Temp(_, r) => Some(r),
+            LocalKind::Temp(_, r) => Some(r),
             _ => None,
         })
         .collect();

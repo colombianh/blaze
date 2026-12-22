@@ -1052,7 +1052,7 @@ impl<'n, S: NamesSource<'n>> blaze_body_eval::BodyWorld for ConstsWorld<'_, '_, 
                     .or_else(|| pl.promoted.iter().find(|(e, _)| *e == entry.binding).map(|(_, body)| body));
                 let Some(body) = body else { return Err(Missing) };
                 let Ok(verified) = blaze_body::verify(body) else { return Ok(None) };
-                return Ok(Some(blaze_body_eval::Bodied { item, body: verified, types: pre.checked.types.view() }));
+                return Ok(Some(blaze_body_eval::Bodied { item: entry.owner, body: verified, types: pre.checked.types.view() }));
             }
             let Some(b) = find(entry.owner) else { return Err(Missing) };
             let body = b
@@ -1063,7 +1063,7 @@ impl<'n, S: NamesSource<'n>> blaze_body_eval::BodyWorld for ConstsWorld<'_, '_, 
                 .or_else(|| b.promoted.iter().find(|(e, _)| *e == entry.binding).map(|(_, body)| body));
             let Some(body) = body else { return Err(Missing) };
             let Ok(verified) = blaze_body::verify(body) else { return Ok(None) };
-            return Ok(Some(blaze_body_eval::Bodied { item, body: verified, types: b.checked.types.view() }));
+            return Ok(Some(blaze_body_eval::Bodied { item: entry.owner, body: verified, types: b.checked.types.view() }));
         }
         if let Some(pre) = self.prechecked.filter(|p| p.owner == item)
             && let Some(pl) = self.tables.and_then(|t| t.prechecked_lits.get(&item))

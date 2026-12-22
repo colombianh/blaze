@@ -652,8 +652,8 @@ pub fn adt_holds_linear<P: crate::seam::FrontEnd>(
     if !matches!(blaze_build::fact_or_error(program.adt_is_linear(adt)), Ok(None)) {
         return true;
     }
-    if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(adt)
-        || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(adt)
+    if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(adt)
+        || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(adt)
     {
         return false;
     }
@@ -692,8 +692,8 @@ pub fn ptys_holds_linear<P: crate::seam::FrontEnd>(
             if !matches!(blaze_build::fact_or_error(program.adt_is_linear(k)), Ok(None)) {
                 return true;
             }
-            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k)
-                || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k)
+            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k)
+                || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k)
             {
                 return false;
             }
@@ -763,8 +763,8 @@ fn ty_mentions_linear<P: crate::seam::FrontEnd>(
             if !matches!(blaze_build::fact_or_error(program.adt_is_linear(k)), Ok(None)) {
                 return true;
             }
-            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k)
-                || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k)
+            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k)
+                || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k)
             {
                 return false;
             }
@@ -985,8 +985,8 @@ fn payload_needs_drop<P: crate::seam::FrontEnd>(
             payload_needs_drop(program, fn_index, tys, elem, alloc, depth + 1)
         }
         tc::PNode::Adt(k, args) => {
-            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k)
-                || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k)
+            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k)
+                || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k)
             {
                 return NeedsDrop::No;
             }
@@ -1004,7 +1004,7 @@ fn payload_needs_drop<P: crate::seam::FrontEnd>(
             if may_have_destructor(program, fn_index, k, alloc) {
                 return NeedsDrop::Yes;
             }
-            let Some(info) =blaze_flow_lower::fact_or_none( program.adt(k)) else {
+            let Some(info) =blaze_query::fact_or_none( program.adt(k)) else {
                 return NeedsDrop::Yes;
             };
             if matches!(info.kind, tc::AdtKind::Union) {
@@ -1089,8 +1089,8 @@ fn classify_needs_drop_portable<P: crate::seam::FrontEnd>(
             classify_needs_drop_portable(program, fn_index, tys, elem, alloc, depth + 1)
         }
         tc::PNode::Adt(k, args) => {
-            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k)
-                || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k)
+            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k)
+                || program.lang_item(tc::LangItem::PhantomData).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k)
             {
                 return NeedsDrop::No;
             }
@@ -1103,7 +1103,7 @@ fn classify_needs_drop_portable<P: crate::seam::FrontEnd>(
             if may_have_destructor(program, fn_index, k, alloc) {
                 return NeedsDrop::Yes;
             }
-            let Some(info) =blaze_flow_lower::fact_or_none( program.adt(k)) else {
+            let Some(info) =blaze_query::fact_or_none( program.adt(k)) else {
                 return NeedsDrop::Yes;
             };
             if matches!(info.kind, tc::AdtKind::Union) {
@@ -2125,7 +2125,7 @@ fn place_has_live_linear_parts<P: crate::seam::FrontEnd, A: core::alloc::Allocat
             if !matches!(blaze_build::fact_or_error(program.adt_is_linear(k)), Ok(None)) {
                 return true;
             }
-            let Some(info) =blaze_flow_lower::fact_or_none( program.adt(k)) else {
+            let Some(info) =blaze_query::fact_or_none( program.adt(k)) else {
                 return true;
             };
             if !matches!(info.kind, tc::AdtKind::Struct) || info.variants.len() != 1 {
@@ -2747,7 +2747,7 @@ fn classify_needs_drop_simple<P: crate::seam::FrontEnd>(
             classify_needs_drop_simple(program, fn_index, body, tys, elem, alloc, depth + 1)
         }
         tc::PNode::Adt(k, args) => {
-            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k) {
+            if program.lang_item(tc::LangItem::ManuallyDrop).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k) {
                 return NeedsDrop::No;
             }
             if match program.lang_item(tc::LangItem::OwnedBox) {
@@ -2759,7 +2759,7 @@ fn classify_needs_drop_simple<P: crate::seam::FrontEnd>(
             if may_have_destructor(program, fn_index, k, alloc) {
                 return NeedsDrop::Yes;
             }
-            let Some(info) =blaze_flow_lower::fact_or_none( program.adt(k)) else {
+            let Some(info) =blaze_query::fact_or_none( program.adt(k)) else {
                 return NeedsDrop::Yes;
             };
             if matches!(info.kind, tc::AdtKind::Union) {

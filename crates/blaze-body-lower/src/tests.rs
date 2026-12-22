@@ -6,7 +6,10 @@
 use std::string::String;
 use std::vec::Vec;
 
-use blaze_flow_lower::{AdtFacts, Answer, CalleeFacts, Facts, HeadNeed};
+use blaze_query::Answer;
+use blaze_borrow::HeadNeed;
+use crate::facts::{AdtFacts, CalleeFacts};
+use crate::Facts;
 use blaze_own::Alloc;
 use blaze_typeck::fixture::{Bb, Fx};
 use blaze_typeck::{Checked, Expr, ExprId, InferCtx, ItemKey, Mutbl, Name, Needs, Outcome};
@@ -24,27 +27,27 @@ struct Plain;
 
 impl Facts for Plain {
     // Every other fact not known here, written out: `Facts` has no default answer.
-    fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts {
-        &blaze_flow_lower::NoRegions
+    fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts {
+        &crate::sig::life::NoRegions
     }
     fn region_tys(&self) -> Answer<blaze_typeck::PTys<'_>, HeadNeed> { Answer::absent() }
-    fn adt_variances(&self, _: blaze_typeck::ItemKey) -> Answer<&[blaze_flow_lower::Variance], HeadNeed> { Answer::absent() }
-    fn implied_bounds(&self) -> Answer<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)]), HeadNeed> { Answer::absent() }
+    fn adt_variances(&self, _: blaze_typeck::ItemKey) -> Answer<&[blaze_borrow::Variance], HeadNeed> { Answer::absent() }
+    fn implied_bounds(&self) -> Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), HeadNeed> { Answer::absent() }
     fn constant_initializer(&self) -> Answer<(), HeadNeed> { Answer::absent() }
     fn fn_binders(&self) -> Answer<(), HeadNeed> { Answer::have(()) }
     fn closure_bodies_checked(&self) -> Answer<(), HeadNeed> { Answer::absent() }
-    fn closure_requirements(&self, _: blaze_typeck::ExprId) -> &[blaze_flow_lower::Requirement] { &[] }
+    fn closure_requirements(&self, _: blaze_typeck::ExprId) -> &[crate::facts::Requirement] { &[] }
     fn async_bodies_checked(&self) -> Answer<(), HeadNeed> { Answer::absent() }
     fn is_future(&self, _: blaze_typeck::PTy) -> Answer<bool, HeadNeed> { Answer::absent() }
-    fn shape(&self, _: blaze_typeck::ItemKey) -> Answer<blaze_flow_lower::Shape<'_>, HeadNeed> { Answer::absent() }
+    fn shape(&self, _: blaze_typeck::ItemKey) -> Answer<crate::shape::Shape<'_>, HeadNeed> { Answer::absent() }
     fn object_trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> Answer<bool, HeadNeed> { Answer::absent() }
-    fn call_bounds(&self, _: blaze_typeck::ItemKey) -> Answer<blaze_flow_lower::CallBounds<'_>, HeadNeed> { Answer::absent() }
+    fn call_bounds(&self, _: blaze_typeck::ItemKey) -> Answer<crate::shape::CallBounds<'_>, HeadNeed> { Answer::absent() }
     fn trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> Answer<u32, HeadNeed> { Answer::absent() }
     fn alias_lifetimes(&self, _: blaze_typeck::ItemKey, _: blaze_typeck::Name) -> Answer<u32, HeadNeed> { Answer::absent() }
-    fn ties(&self, _: blaze_typeck::ItemKey) -> Answer<blaze_flow_lower::Ties<'_>, HeadNeed> { Answer::absent() }
+    fn ties(&self, _: blaze_typeck::ItemKey) -> Answer<crate::ties::Ties<'_>, HeadNeed> { Answer::absent() }
     fn field_param(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> Answer<u32, HeadNeed> { Answer::absent() }
-    fn field_lead(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> Answer<blaze_flow_lower::FieldLead, HeadNeed> { Answer::absent() }
-    fn field_regions(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> Answer<&[blaze_flow_lower::FieldRegion], HeadNeed> { Answer::absent() }
+    fn field_lead(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> Answer<crate::facts::FieldLead, HeadNeed> { Answer::absent() }
+    fn field_regions(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> Answer<&[blaze_borrow::FieldRegion], HeadNeed> { Answer::absent() }
     fn copy_args(&self, _: blaze_typeck::ItemKey) -> Answer<&[bool], HeadNeed> { Answer::absent() }
     fn adt(&self, _: ItemKey) -> Answer<AdtFacts, HeadNeed> {
         Answer::have(AdtFacts { copy: false, drop_impl: false, needs_drop: true, lifetimes: 0, union: false, is_enum: false, is_box: false })
@@ -662,27 +665,27 @@ struct RichFacts<'a> {
 }
 
 impl Facts for RichFacts<'_> {
-    fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts {
-        &blaze_flow_lower::NoRegions
+    fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts {
+        &crate::sig::life::NoRegions
     }
     fn region_tys(&self) -> Answer<blaze_typeck::PTys<'_>, HeadNeed> { Answer::absent() }
-    fn adt_variances(&self, _: ItemKey) -> Answer<&[blaze_flow_lower::Variance], HeadNeed> { Answer::absent() }
-    fn implied_bounds(&self) -> Answer<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)]), HeadNeed> { Answer::absent() }
+    fn adt_variances(&self, _: ItemKey) -> Answer<&[blaze_borrow::Variance], HeadNeed> { Answer::absent() }
+    fn implied_bounds(&self) -> Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), HeadNeed> { Answer::absent() }
     fn constant_initializer(&self) -> Answer<(), HeadNeed> { Answer::absent() }
     fn fn_binders(&self) -> Answer<(), HeadNeed> { Answer::have(()) }
     fn closure_bodies_checked(&self) -> Answer<(), HeadNeed> { Answer::absent() }
-    fn closure_requirements(&self, _: ExprId) -> &[blaze_flow_lower::Requirement] { &[] }
+    fn closure_requirements(&self, _: ExprId) -> &[crate::facts::Requirement] { &[] }
     fn async_bodies_checked(&self) -> Answer<(), HeadNeed> { Answer::absent() }
     fn is_future(&self, _: blaze_typeck::PTy) -> Answer<bool, HeadNeed> { Answer::absent() }
-    fn shape(&self, _: ItemKey) -> Answer<blaze_flow_lower::Shape<'_>, HeadNeed> { Answer::absent() }
+    fn shape(&self, _: ItemKey) -> Answer<crate::shape::Shape<'_>, HeadNeed> { Answer::absent() }
     fn object_trait_lifetimes(&self, _: ItemKey) -> Answer<bool, HeadNeed> { Answer::absent() }
-    fn call_bounds(&self, _: ItemKey) -> Answer<blaze_flow_lower::CallBounds<'_>, HeadNeed> { Answer::absent() }
+    fn call_bounds(&self, _: ItemKey) -> Answer<crate::shape::CallBounds<'_>, HeadNeed> { Answer::absent() }
     fn trait_lifetimes(&self, _: ItemKey) -> Answer<u32, HeadNeed> { Answer::absent() }
     fn alias_lifetimes(&self, _: ItemKey, _: Name) -> Answer<u32, HeadNeed> { Answer::absent() }
-    fn ties(&self, _: ItemKey) -> Answer<blaze_flow_lower::Ties<'_>, HeadNeed> { Answer::absent() }
+    fn ties(&self, _: ItemKey) -> Answer<crate::ties::Ties<'_>, HeadNeed> { Answer::absent() }
     fn field_param(&self, _: ItemKey, _: u32, _: u32) -> Answer<u32, HeadNeed> { Answer::absent() }
-    fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> Answer<blaze_flow_lower::FieldLead, HeadNeed> { Answer::absent() }
-    fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> Answer<&[blaze_flow_lower::FieldRegion], HeadNeed> { Answer::absent() }
+    fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> Answer<crate::facts::FieldLead, HeadNeed> { Answer::absent() }
+    fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> Answer<&[blaze_borrow::FieldRegion], HeadNeed> { Answer::absent() }
     fn copy_args(&self, _: ItemKey) -> Answer<&[bool], HeadNeed> { Answer::absent() }
     fn adt(&self, k: ItemKey) -> Answer<AdtFacts, HeadNeed> {
         if self.enum_key == Some(k) {
@@ -969,25 +972,25 @@ fn wave2_let_chain_binding_or_value_pat_super_let_deref_index_fn_trait_lower_and
         fn_call_k: Option<ItemKey>,
     }
     impl Facts for Wave2Facts {
-        fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts { &blaze_flow_lower::NoRegions }
+        fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts { &crate::sig::life::NoRegions }
         fn region_tys(&self) -> Answer<blaze_typeck::PTys<'_>, HeadNeed> { Answer::absent() }
-        fn adt_variances(&self, _: ItemKey) -> Answer<&[blaze_flow_lower::Variance], HeadNeed> { Answer::absent() }
-        fn implied_bounds(&self) -> Answer<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)]), HeadNeed> { Answer::absent() }
+        fn adt_variances(&self, _: ItemKey) -> Answer<&[blaze_borrow::Variance], HeadNeed> { Answer::absent() }
+        fn implied_bounds(&self) -> Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), HeadNeed> { Answer::absent() }
         fn constant_initializer(&self) -> Answer<(), HeadNeed> { Answer::absent() }
         fn fn_binders(&self) -> Answer<(), HeadNeed> { Answer::have(()) }
         fn closure_bodies_checked(&self) -> Answer<(), HeadNeed> { Answer::absent() }
-        fn closure_requirements(&self, _: ExprId) -> &[blaze_flow_lower::Requirement] { &[] }
+        fn closure_requirements(&self, _: ExprId) -> &[crate::facts::Requirement] { &[] }
         fn async_bodies_checked(&self) -> Answer<(), HeadNeed> { Answer::absent() }
         fn is_future(&self, _: blaze_typeck::PTy) -> Answer<bool, HeadNeed> { Answer::absent() }
-        fn shape(&self, _: ItemKey) -> Answer<blaze_flow_lower::Shape<'_>, HeadNeed> { Answer::absent() }
+        fn shape(&self, _: ItemKey) -> Answer<crate::shape::Shape<'_>, HeadNeed> { Answer::absent() }
         fn object_trait_lifetimes(&self, _: ItemKey) -> Answer<bool, HeadNeed> { Answer::absent() }
-        fn call_bounds(&self, _: ItemKey) -> Answer<blaze_flow_lower::CallBounds<'_>, HeadNeed> { Answer::absent() }
+        fn call_bounds(&self, _: ItemKey) -> Answer<crate::shape::CallBounds<'_>, HeadNeed> { Answer::absent() }
         fn trait_lifetimes(&self, _: ItemKey) -> Answer<u32, HeadNeed> { Answer::absent() }
         fn alias_lifetimes(&self, _: ItemKey, _: Name) -> Answer<u32, HeadNeed> { Answer::absent() }
-        fn ties(&self, _: ItemKey) -> Answer<blaze_flow_lower::Ties<'_>, HeadNeed> { Answer::absent() }
+        fn ties(&self, _: ItemKey) -> Answer<crate::ties::Ties<'_>, HeadNeed> { Answer::absent() }
         fn field_param(&self, _: ItemKey, _: u32, _: u32) -> Answer<u32, HeadNeed> { Answer::absent() }
-        fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> Answer<blaze_flow_lower::FieldLead, HeadNeed> { Answer::absent() }
-        fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> Answer<&[blaze_flow_lower::FieldRegion], HeadNeed> { Answer::absent() }
+        fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> Answer<crate::facts::FieldLead, HeadNeed> { Answer::absent() }
+        fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> Answer<&[blaze_borrow::FieldRegion], HeadNeed> { Answer::absent() }
         fn copy_args(&self, _: ItemKey) -> Answer<&[bool], HeadNeed> { Answer::absent() }
         fn adt(&self, k: ItemKey) -> Answer<AdtFacts, HeadNeed> {
             Answer::have(AdtFacts { copy: true, drop_impl: false, needs_drop: false, lifetimes: 0, union: false, is_enum: k == self.ek, is_box: false })
@@ -1321,32 +1324,32 @@ fn async_fn_async_block_and_await_lower_and_verify() {
     const NEVER_FUT_ADT: ItemKey = ItemKey(0xa016);
 
     struct AsyncFacts;
-    impl blaze_flow_lower::Facts for AsyncFacts {
-        fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts { &blaze_flow_lower::NoRegions }
+    impl crate::Facts for AsyncFacts {
+        fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts { &crate::sig::life::NoRegions }
         fn region_tys(&self) -> Answer<blaze_typeck::PTys<'_>, HeadNeed> { Answer::absent() }
-        fn adt_variances(&self, _: ItemKey) -> Answer<&[blaze_flow_lower::Variance], HeadNeed> { Answer::absent() }
-        fn implied_bounds(&self) -> Answer<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)]), HeadNeed> { Answer::absent() }
+        fn adt_variances(&self, _: ItemKey) -> Answer<&[blaze_borrow::Variance], HeadNeed> { Answer::absent() }
+        fn implied_bounds(&self) -> Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), HeadNeed> { Answer::absent() }
         fn constant_initializer(&self) -> Answer<(), HeadNeed> { Answer::absent() }
         fn fn_binders(&self) -> Answer<(), HeadNeed> { Answer::have(()) }
         fn closure_bodies_checked(&self) -> Answer<(), HeadNeed> { Answer::absent() }
-        fn closure_requirements(&self, _: ExprId) -> &[blaze_flow_lower::Requirement] { &[] }
+        fn closure_requirements(&self, _: ExprId) -> &[crate::facts::Requirement] { &[] }
         fn async_bodies_checked(&self) -> Answer<(), HeadNeed> { Answer::absent() }
         fn is_future(&self, _: PTy) -> Answer<bool, HeadNeed> { Answer::absent() }
-        fn shape(&self, _: ItemKey) -> Answer<blaze_flow_lower::Shape<'_>, HeadNeed> { Answer::absent() }
+        fn shape(&self, _: ItemKey) -> Answer<crate::shape::Shape<'_>, HeadNeed> { Answer::absent() }
         fn object_trait_lifetimes(&self, _: ItemKey) -> Answer<bool, HeadNeed> { Answer::absent() }
-        fn call_bounds(&self, _: ItemKey) -> Answer<blaze_flow_lower::CallBounds<'_>, HeadNeed> { Answer::absent() }
+        fn call_bounds(&self, _: ItemKey) -> Answer<crate::shape::CallBounds<'_>, HeadNeed> { Answer::absent() }
         fn trait_lifetimes(&self, _: ItemKey) -> Answer<u32, HeadNeed> { Answer::absent() }
-        fn ties(&self, _: ItemKey) -> Answer<blaze_flow_lower::Ties<'_>, HeadNeed> { Answer::absent() }
+        fn ties(&self, _: ItemKey) -> Answer<crate::ties::Ties<'_>, HeadNeed> { Answer::absent() }
         fn field_param(&self, _: ItemKey, _: u32, _: u32) -> Answer<u32, HeadNeed> { Answer::absent() }
-        fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> Answer<blaze_flow_lower::FieldLead, HeadNeed> { Answer::absent() }
-        fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> Answer<&[blaze_flow_lower::FieldRegion], HeadNeed> { Answer::absent() }
+        fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> Answer<crate::facts::FieldLead, HeadNeed> { Answer::absent() }
+        fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> Answer<&[blaze_borrow::FieldRegion], HeadNeed> { Answer::absent() }
         fn copy_args(&self, _: ItemKey) -> Answer<&[bool], HeadNeed> { Answer::absent() }
-        fn adt(&self, k: ItemKey) -> Answer<blaze_flow_lower::AdtFacts, HeadNeed> {
+        fn adt(&self, k: ItemKey) -> Answer<crate::facts::AdtFacts, HeadNeed> {
             match k {
-                GUARD_ADT => Answer::have(blaze_flow_lower::AdtFacts { copy: false, drop_impl: true, needs_drop: true, lifetimes: 0, union: false, is_enum: false, is_box: false }),
-                POLL_ADT => Answer::have(blaze_flow_lower::AdtFacts { copy: false, drop_impl: false, needs_drop: false, lifetimes: 0, union: false, is_enum: true, is_box: false }),
-                PIN_ADT => Answer::have(blaze_flow_lower::AdtFacts { copy: false, drop_impl: false, needs_drop: false, lifetimes: 0, union: false, is_enum: false, is_box: false }),
-                SUB_FUT_ADT | NEVER_FUT_ADT => Answer::have(blaze_flow_lower::AdtFacts { copy: false, drop_impl: true, needs_drop: true, lifetimes: 0, union: false, is_enum: false, is_box: false }),
+                GUARD_ADT => Answer::have(crate::facts::AdtFacts { copy: false, drop_impl: true, needs_drop: true, lifetimes: 0, union: false, is_enum: false, is_box: false }),
+                POLL_ADT => Answer::have(crate::facts::AdtFacts { copy: false, drop_impl: false, needs_drop: false, lifetimes: 0, union: false, is_enum: true, is_box: false }),
+                PIN_ADT => Answer::have(crate::facts::AdtFacts { copy: false, drop_impl: false, needs_drop: false, lifetimes: 0, union: false, is_enum: false, is_box: false }),
+                SUB_FUT_ADT | NEVER_FUT_ADT => Answer::have(crate::facts::AdtFacts { copy: false, drop_impl: true, needs_drop: true, lifetimes: 0, union: false, is_enum: false, is_box: false }),
                 _ => Answer::absent(),
             }
         }

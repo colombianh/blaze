@@ -138,7 +138,7 @@ impl Ops {
 }
 
 /// Why a local exists, which is also its identity across every reader (the 21:07 ruling).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum LocalKind {
     /// The return place, `_0`.
     Return,

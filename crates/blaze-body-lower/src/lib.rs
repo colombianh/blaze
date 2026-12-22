@@ -28,7 +28,11 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod facts;
 mod bundle;
+pub mod shape;
+pub mod sig;
+pub mod ties;
 mod closure;
 mod control;
 mod coroutine;
@@ -43,18 +47,29 @@ use core::alloc::Allocator;
 use core::cell::Cell;
 
 use blaze_body::{Block, BlockKind, Body, BodyBuilder, BuildError, FmtTemplateRow, Local, LocalDecl, LocalKind, Loan, NONE, Place, Proj, Span, StmtKind};
-use blaze_flow_lower::{
-    AdtCopyArgs, ClosureCopy, ClosureDrop, CopyWalk, CopyWalkError, DropWalk, DropWalkError, Facts, index_rows,
+use blaze_borrow::{FieldRegion, Variance};
+use blaze_typeck::region_facts::{RegionFacts, RegionsUnread, UnreadWhy};
+use blaze_typeck::regions::Region;
+use crate::facts::{
+    AdtCopyArgs, ClosureCopy, ClosureDrop, CopyWalk, CopyWalkError, DropWalk, DropWalkError, index_rows,
     pty_is_copy, pty_needs_drop,
 };
 use blaze_own::Vec;
 use blaze_typeck::env_fields::EnvField;
 use blaze_typeck::{
-    AdjustKind, BodyView, Checked, Def, Expr, ExprId, IntTy, ItemKey, List, Mutbl, PNode, PTy, PTys, Pat, PatId, Range,
+    AdjustKind, BodyView, Checked, Def, Expr, ExprId, IntTy, ItemKey, List, Mutbl, Name, PNode, PTy, PTys, Pat, PatId, Range,
     UintTy,
 };
 
 pub use bundle::{BundleKeys, DefaultKeys, UnifiedBundle, lower_bundle};
+pub use facts::{
+    AdtCopyArgs, AdtFacts, CalleeFacts, ClosureCopy, ClosureDrop, CopyOutlives, CopyWalk, CopyWalkError, DropFact,
+    DropWalk, DropWalkError, FieldLead, InstCopy, InteriorPart, MetAt, Need, OwnerTraitImpl, Requirement, RpititOpaque, TyStack,
+    index_rows, pty_is_copy, pty_needs_drop, pty_needs_drop_noting,
+};
+pub use shape::{CallBounds, InputProjectionWhy, Mark, Misfit, OutlivesType, Shape, ShapeBuf, ShapeRefusal, Skel, read_shape};
+pub use sig::life::{BodyOut, CallValue, NoRegions, SigLife};
+pub use ties::{Tie, TieMiss, Ties};
 pub use closure::lower_closure;
 pub use coroutine::{AsyncBodyItems, lower_coroutine};
 
@@ -207,6 +222,318 @@ pub enum DiscrInt {
 pub struct Discr {
     pub int: DiscrInt,
     pub bits: u128,
+}
+
+#[blaze::query]
+pub trait Facts {
+    fn adt(&self, adt: ItemKey) -> blaze_query::Answer<AdtFacts, blaze_borrow::HeadNeed>;
+    fn callee(&self, item: ItemKey) -> blaze_query::Answer<CalleeFacts, blaze_borrow::HeadNeed>;
+    /// The head records' regions (D148, flow.md "Lifetimes are produced once and carried beside
+    /// the types"): every lifetime of a declared type the lowering reads comes from here, never
+    /// from a text. Not known: [`NoRegions`], every item's regions unread, so a call that
+    /// carries a lifetime is refused by name ([`Form::RegionsUnread`]), never guessed.
+    fn regions(&self) -> &dyn RegionFacts;
+    /// The type table the columns of [`Facts::regions`] are laid over (each `ColView::ty`, its
+    /// declared types): the head records' (front2 `Store::tys`), never the checked record's,
+    /// whose `PTy`s number other types. `None`: the columns were laid over the checked record's
+    /// own table (the fixtures import their declared heads into it, region_fixture.rs).
+    /// Every declared type of a column is read in this table and only here
+    /// ([`Lower::head_node`]); a count of the body's own types is compared with it, never a
+    /// `PTy` of one table read in the other.
+    fn region_tys(&self) -> blaze_query::Answer<PTys<'_>, blaze_borrow::HeadNeed>;
+    /// The lifetime part of `item`'s signature (flow.md, "What the signature must say (H1)"),
+    /// read from [`Facts::regions`]: the body's own gives its placeholders and what is known
+    /// among them; a callee's is instantiated at each call, each `Param` and each `Late` one
+    /// fresh origin a call. `Err`: not read, and why (the one refusal, [`Form::RegionsUnread`]).
+    /// Not to be answered another way: there is one source of a fn's regions.
+    fn sig(&self, item: ItemKey) -> Result<SigLife<'_>, RegionsUnread> {
+        match self.regions().sig(item) {
+            Ok(a) => match blaze_typeck::region_facts::fact_or_none(a) { Some(s) => Ok(SigLife::new(s)), None => Err(RegionsUnread { item, why: UnreadWhy::NoHead }) },
+            Err(e) => Err(e),
+        }
+    }
+    /// The variance of each generic parameter of ADT `adt` (the Reference, "Subtyping and
+    /// Variance": an ADT is variant in a parameter as its fields are), its lifetime parameters
+    /// first, then its type parameters, in head order (variance.rs). A slice shorter than the
+    /// parameters leaves the rest invariant, as `None` leaves every one (the sound answer).
+    /// Whoever answers files the read of what the variances were computed from (rule 21).
+    fn adt_variances(&self, adt: ItemKey) -> blaze_query::Answer<&[Variance], blaze_borrow::HeadNeed>;
+    /// The bounds the body owner's signature types imply, and its impl's header types (RFC
+    /// 1214: a fn assumes its inputs and output well-formed, an impl its header), whole: every
+    /// reference's `T: 'r` and every ADT's requirements, declared and inferred (RFC 2093),
+    /// split componentwise, in the owner's numbering: `(type parameter, region)` and
+    /// `(long, short)`. `None`: not computed (nothing beyond what `signature` reads itself).
+    /// Whoever answers files the reads it was computed from (rule 21).
+    fn implied_bounds(&self) -> blaze_query::Answer<(&[(u32, Region)], &[(Region, Region)]), blaze_borrow::HeadNeed>;
+    /// Whether the body is a constant initializer: a `const` or `static` item's, or an
+    /// associated const's (the Reference, "Destructors", "Temporary lifetime extension": "The
+    /// temporary scopes for expressions in `const` and `static` items and in `const` blocks are
+    /// extended to the end of the program"; rustc region.rs `resolve_body`). Its extending
+    /// borrows' temporaries are `'static` (lib.rs `STATIC_EXTENDED`). Asked because such an item's
+    /// head is a fn of no inputs (blaze-ladder heads.rs), so the head alone cannot tell it from
+    /// `fn f() -> &'static S`, whose `&mk()` is E0515. `false`: a fn's body (every fixture's
+    /// owner); whoever lowers item bodies answers it from the owner's kind.
+    fn constant_initializer(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
+    /// Whether the regions a fn-pointer type's binder binds ([`Region::Late`]) are read as
+    /// bound: the body's own an existential origin each, a call
+    /// through a fn-pointer parameter instantiating them afresh. `false` is the control of
+    /// lane B15 (rule 23, front2 `FactsPlant::FnBindersFree`): every one read as FREE, a
+    /// placeholder of the body's like a named lifetime, taken at a call from the parameter's
+    /// own position, as a reading that knew no binder would. Every implementor but that
+    /// control answers `true`.
+    fn fn_binders(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
+    /// Whether the caller checks each closure's BODY on its own (its captures as inputs of
+    /// their modes). The lowering makes a closure expression the borrows and moves of its
+    /// captures and does not descend into its body; while nothing checks that body, a body
+    /// holding a closure is refused (`Form::Closure { why: ClosureRefused::BodiesUnchecked }`:
+    /// not checked, never accepted), which is what `false` says.
+    fn closure_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
+    /// The requirements closure `closure`'s own check put on the flow that makes it
+    /// ([`Requirement`]: relations among the closure value's regions its body needs; closure.rs
+    /// [`requirement`]): each is emitted as a constraint at the closure expression, so one the
+    /// owner cannot prove is the owner's finding at the closure's range. The caller checks a
+    /// closure's flow BEFORE the flow that holds its expression and answers with what it found;
+    /// empty: nothing required (or the closure not checked yet: then its outlives results must
+    /// still be refused, never dropped). An async block's requirements are asked the same way,
+    /// by the block's expression (coroutine.rs `LoweredAsync::externals`; `closure_value` makes
+    /// both values and emits both).
+    fn closure_requirements(&self, closure: ExprId) -> &[Requirement];
+    /// Whether the caller checks each async block's BODY on its own ([`lower_async`]). The
+    /// lowering makes an async block expression the borrows and moves of its captures (as a
+    /// closure's) and does not descend into its body; while nothing checks that body, a body
+    /// holding an async block is refused (`Form::AsyncBlock`), which is what `false` says.
+    fn async_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
+    /// Whether the caller checks each inline `const { .. }` block's BODY as a flow of its own
+    /// ([`lower_const_block`]). The owner's flow takes the block's value as a constant and does
+    /// not descend into it (the Reference, "Const blocks": the block is an anonymous constant,
+    /// so it names none of the owner's locals and its value borrows nothing of the owner's);
+    /// while nothing checks that body, a body holding one is refused
+    /// (`Form::ConstBlockBodyUnchecked`: not checked, never accepted), which is what `false`
+    /// says. The default is that refusing answer: only a caller that checks those bodies says
+    /// `true` (front2 borrows_nested.rs `NestedFacts`).
+    fn const_block_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
+    }
+    /// Whether `ty` (a type of the body's record, `Checked::types`) implements `Future`. An
+    /// `.await`'s operand must: the future it holds is then the operand itself (the library's
+    /// `impl<F: Future> IntoFuture for F`, core/src/future/into_future.rs). `None`: not known,
+    /// and such an `.await` is refused (`Form::AwaitOperand`). A future of this body
+    /// (`PNode::Future`) or a coroutine (`PNode::Coroutine`) is not asked.
+    fn is_future(&self, ty: PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed>;
+    /// The generic shape of callee `item`'s head ([`read_shape`]): where its generic
+    /// parameters stand among its positions. With [`Facts::sig`], a call whose type arguments
+    /// carry origins is related by the instantiated signature (generic_call.rs); `None`: such
+    /// a call keeps the one origin of `unify_call`.
+    fn shape(&self, item: ItemKey) -> blaze_query::Answer<Shape<'_>, blaze_borrow::HeadNeed>;
+    /// Whether trait `trait_`, the principal of a trait object of the body's record, declares
+    /// a lifetime parameter. `Some(false)` lets an unsized coercion to that object relate the
+    /// source's positions into the object lifetime one way ([`Lower::unsize_to_object`]);
+    /// `None` (not known) or `Some(true)` keeps the coarse relation, every position equal.
+    /// Whoever answers files the read of the trait's text in the body's read list (rule 21).
+    fn object_trait_lifetimes(&self, trait_: ItemKey) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed>;
+    /// The type-outlives bounds callee `item` declares (`T: 'a`; generic_call.rs
+    /// [`CallBounds`]). With [`Facts::sig`] and [`Facts::shape`], a call whose type arguments
+    /// carry origins, or whose head writes lifetimes, is related by the instantiated
+    /// signature. `None`: not known, and such a call keeps `unify_call`'s one origin, or is
+    /// refused [`Form::CallWritesLifetimes`] when the head writes lifetimes.
+    fn call_bounds(&self, item: ItemKey) -> blaze_query::Answer<CallBounds<'_>, blaze_borrow::HeadNeed>;
+    /// How many lifetime parameters trait `trait_` declares: the own slots of a clause's trait
+    /// reference and of a trait object's principal, as the one region counter counts them
+    /// (blaze-typeck regions.rs `Arity::trait_lifetimes`). Read by the one call rule
+    /// (one_call.rs) only. `None`: not known, and a call whose types hold the trait is refused
+    /// by the one rule with the count named (`Refused::Count`), never counted as 0.
+    fn trait_lifetimes(&self, trait_: ItemKey) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
+    /// For `<_ as trait_>::name`: the trait's lifetime arguments plus a GAT's own lifetimes
+    /// (`Arity::alias_lifetimes`). As [`Facts::trait_lifetimes`].
+    fn alias_lifetimes(&self, trait_: ItemKey, name: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
+    /// Whether EVERY proof of trait `trait_` relates no region, whatever its instance: no impl
+    /// may be written for it, and its builtin rule reads no lifetime (`Sized` and its kin,
+    /// `Destruct`; front2 borrows.rs `BorrowLangs::relates_nothing` quotes core). Read by the
+    /// one call rule only (one_call.rs `CallSel`, blaze-borrow relate.rs `tie_of`): such a
+    /// clause asks no selection. `false`, the provided answer: not known, and the clause is
+    /// tied through what selected it, or refused by name (stricter, never looser). Whoever
+    /// answers `true` files the read of the trait (rule 21; a lang item of the toolchain).
+    fn trait_relates_nothing(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        let _ = trait_;
+        blaze_query::Answer::absent()
+    }
+    /// Whether `trait_` is an `auto trait` (`Send`, `Sync`, `Unpin`, `Freeze`, etc.), forwarded to
+    /// `blaze_borrow::Selected::is_auto_trait`.
+    fn is_auto_trait(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        let _ = trait_;
+        blaze_query::Answer::absent()
+    }
+    /// Whether `trait_` is one of the callable traits (`Fn`, `FnMut`, `FnOnce`: lang items `fn`,
+    /// `fn_mut`, `fn_once`). Used by `call_through_value` to locate a generic parameter's or
+    /// trait object's callable signature in the owner's clause or signature columns.
+    fn is_fn_trait(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        let _ = trait_;
+        blaze_query::Answer::absent()
+    }
+    /// Whether `trait_` is `core::future::Future`.
+    fn is_future_trait(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        let _ = trait_;
+        blaze_query::Answer::absent()
+    }
+    /// Whether `trait_` is the compiler's `TryAsDynCompatible` lang trait (`lang("try_as_dyn")`),
+    /// forwarded to `blaze_borrow::Selected::is_try_as_dyn_trait`.
+    fn is_try_as_dyn_trait(&self, _trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
+    }
+    /// Whether `trait_` is `core::future::IntoFuture`.
+    fn is_into_future_trait(&self, trait_: ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        let _ = trait_;
+        blaze_query::Answer::absent()
+    }
+    /// The `AssocTyDef::item` key of associated type `trait_::name` (whose head record holds its
+    /// item bounds such as `type Searcher<'a>: Searcher<'a>` or `type Structural: UniqueSet`).
+    fn assoc_item(&self, trait_: ItemKey, name: Name) -> blaze_query::Answer<ItemKey, blaze_borrow::HeadNeed> {
+        let _ = (trait_, name);
+        blaze_query::Answer::absent()
+    }
+    /// If the body owner is a method of a trait impl `impl<..> Trait for SelfTy` (where `SelfTy`
+    /// is an `Adt`, `Ref`, or `Tuple`), returns the [`OwnerTraitImpl`] for `trait_` (either `Trait`
+    /// itself or a supertrait of `Trait` with a unique impl for `SelfTy`) so `blaze-borrow` can
+    /// normalize projections on the enclosing impl's own `Self` (e.g. `Cycle<I>::Item`,
+    /// `Zip<A, B>::Item`, `(&T0, &T1)::Item`, `Cloned<I>::Item`) even when the call site has no
+    /// explicit selection row.
+    fn owner_trait_impl(&self, trait_: ItemKey) -> blaze_query::Answer<OwnerTraitImpl, blaze_borrow::HeadNeed> {
+        let _ = trait_;
+        blaze_query::Answer::absent()
+    }
+    /// The unique `Deref` impl for ADT `adt`, when known (`answer_impls(Deref, Adt(adt))` has
+    /// exactly one impl). Used by overloaded deref lowering to map `Deref::Target` positions
+    /// precisely from `Self` without unifying unrelated generic parameters (e.g. `Vec<T, A>`'s
+    /// allocator lifetime).
+    fn deref_impl(&self, adt: ItemKey) -> blaze_query::Answer<ItemKey, blaze_borrow::HeadNeed> {
+        let _ = adt;
+        blaze_query::Answer::absent()
+    }
+    /// Whether `<T as trait_>::name` is a compiler-builtin zero-slot associated type
+    /// (`DiscriminantKind::Discriminant`, `Pointee::Metadata`).
+    fn is_zero_slot_builtin_assoc(&self, trait_: ItemKey, name: Name) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        let _ = (trait_, name);
+        blaze_query::Answer::absent()
+    }
+    /// If `opaque` is an RPITIT opaque of a trait fn, returns its [`RpititOpaque`] metadata so
+    /// `blaze-borrow` can normalize concrete RPITIT calls through the selected impl's method.
+    fn rpitit_opaque(&self, opaque: ItemKey) -> blaze_query::Answer<RpititOpaque, blaze_borrow::HeadNeed> {
+        let _ = opaque;
+        blaze_query::Answer::absent()
+    }
+    /// The impl method key overriding `fn_name` in trait impl `imp`, if overridden.
+    fn impl_fn(&self, imp: ItemKey, fn_name: Name) -> blaze_query::Answer<ItemKey, blaze_borrow::HeadNeed> {
+        let _ = (imp, fn_name);
+        blaze_query::Answer::absent()
+    }
+    /// Declared or inferred partial-borrow field view (`&self.{a, mut b}`, `&T.{a, mut b}`,
+    /// `&self.{.. - b}`, or private-method inferred view) for parameter `param` of `callee`.
+    fn callee_param_view(&self, callee: ItemKey, param: u16) -> blaze_query::Answer<blaze_typeck::FieldView, blaze_borrow::HeadNeed> {
+        let _ = (callee, param);
+        blaze_query::Answer::absent()
+    }
+    /// The trait bounds with lifetime arguments of fn `item` ([`Ties`]): a callee's tie its
+    /// trait lifetimes to what the call's arguments answer them with, the body's own say what
+    /// its type parameters answer them with (trait_ties.rs). Whoever answers files the read of
+    /// the fn's text and each trait's header in the body's read list (rule 21). `None`: not
+    /// known, and a callee's trait lifetimes are fresh per call as before piece RB8.
+    fn ties(&self, item: ItemKey) -> blaze_query::Answer<Ties<'_>, blaze_borrow::HeadNeed>;
+    /// The index of field `name` of `variant`.
+    fn field(&self, adt: ItemKey, variant: u32, name: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
+    /// The type parameter field `field` of `variant` is declared as, when its declared type is
+    /// a bare one (`Some(T)`'s field is `T`): its index among the ADT's type arguments. `None`:
+    /// not known or another type, and a constructor call filling it keeps `unify_call`'s one
+    /// origin.
+    fn field_param(&self, adt: ItemKey, variant: u32, field: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
+    /// How field `field` of `variant`'s DECLARED type begins ([`FieldLead`]): what a pattern
+    /// that peels references under that field (`Some(Cmd::Hello { who })` against
+    /// `Option<&Cmd>`, a field declared `&'a E` matched by `E::V(x)`) peels. `None`: not known,
+    /// and only a field [`Facts::field_param`] names is taken; a peeling pattern under any
+    /// other field is refused (`Form::PeelUnderAdtField`). Whoever answers files the read of
+    /// the ADT's field types in the body's read list (rule 21).
+    fn field_lead(&self, adt: ItemKey, variant: u32, field: u32) -> blaze_query::Answer<FieldLead, blaze_borrow::HeadNeed>;
+    /// Where each origin position of field `field` of `variant`'s DECLARED type stands among
+    /// the ADT's own ([`FieldRegion`], in the field type's position order). With it, a field
+    /// of an ADT place is a place of exactly those positions (`Lower::field_slot`), and a
+    /// struct literal relates each field's value into its own positions only, as a tuple's
+    /// element goes into its own; without it (`None`), a field stands for all of the ADT's
+    /// positions, and a literal goes through `unify_call`'s one origin, which ties distinct
+    /// lifetime parameters together (`Buffered<'f, 'a>`'s `held: Bytes<'a>` took `'f`).
+    /// Whoever answers files the read of the ADT's field types in the body's read list
+    /// (rule 21), and gives no row for a field whose declared type holds a projection, an
+    /// opaque type or an alias (its positions after normalizing are not the declared ones).
+    fn field_regions(&self, adt: ItemKey, variant: u32, field: u32) -> blaze_query::Answer<&[FieldRegion], blaze_borrow::HeadNeed>;
+    /// For each type argument of `adt` (the record's argument list, as
+    /// [`Facts::field_param`] counts it), whether its `Copy` impl needs that argument to be
+    /// `Copy`: `[false]` for `impl<T: ?Sized> Copy for NonNull<T>`, every `true` for a derived
+    /// `Copy` (the derive bounds every type parameter by `Copy`). `None`: not read, and every
+    /// argument must be `Copy` (the derive's rule, [`AdtFacts::copy`]). Only an impl whose
+    /// bounds are nothing but `Copy` on parameters (or none) may be answered: a bound the
+    /// lowering does not check (`T: Tr`) gives `None`. Whoever answers files the read of the
+    /// impl's header in the body's read list (rule 21).
+    fn copy_args(&self, adt: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed>;
+    /// Whether the instantiated type `ty` (in the body's own `PTys` table) implements `Copy`,
+    /// consulted when an ADT's `Copy` impl has clauses beyond simple per-argument `T: Copy`
+    /// bounds (`Facts::copy_args(k)` returned `None`, e.g. `impl<T: ?Sized, I: Invariants<Aliasing = Shared>> Copy for Ptr<'_, T, I>`
+    /// or `impl<'a, T: 'a> Copy for OutlivesToken<'a, T>`).
+    /// `Some(InstCopy::Yes)` proves `ty: Copy`; `Some(InstCopy::No)` proves `ty: !Copy`;
+    /// `Some(InstCopy::IfOutlives(obs))` proves `ty: Copy` iff every outlives obligation in `obs`
+    /// holds on the place's live origins; `Some(InstCopy::Unknown)` reports an incomplete or
+    /// budget-exhausted proof and refuses the body instead of falling back to derive-style checks;
+    /// `None` falls back to checking every generic argument.
+    fn inst_is_copy(&self, _ty: PTy) -> blaze_query::Answer<InstCopy<'_>, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
+    }
+    /// For each generic argument of `adt` (the record's argument list, as
+    /// [`Facts::copy_args`] counts it), whether `adt`'s drop glue drops a value of that
+    /// argument: `[false]` for `slice::Iter<'a, T>` (holds `NonNull<T>`, `*const T`,
+    /// `PhantomData<&'a T>`), `[true]` for `Option<T>`. Read only when
+    /// [`AdtFacts::needs_drop`] is `false`. `None`: not read; every argument is taken as
+    /// dropped and the step noted ([`Form::DropFactUnread`], [`Lowered::coarse`]). A row of
+    /// another length than the type's arguments is refused ([`Form::DropFactUnaligned`]).
+    fn drop_args(&self, _adt: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
+    }
+    /// Whether the instantiated type `ty` (in the body's own `PTys` table) actually needs drop,
+    /// overriding an ADT's uninstantiated structural `needs_drop: true` (e.g. `Flatten<I>` or
+    /// `Split<'a, P>` whose generic `PNode::Alias` field resolves to a non-dropping type at this
+    /// concrete instantiation). Only consulted when `f.needs_drop && !f.drop_impl`.
+    /// `None`: not known; taken as `true` and the step noted ([`Form::DropFactUnread`],
+    /// [`Lowered::coarse`]).
+    fn inst_needs_drop(&self, _ty: PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
+    }
+    /// For each generic argument of `adt`, whether dropping `adt` may directly inspect arbitrary
+    /// lifetimes inside that argument via a non-`#[may_dangle]` `Drop` impl (RFC 1327):
+    /// `[true]` for `BufWriter<W>` (and `struct Outer<W>(BufWriter<W>)`), `[false, true]` for
+    /// `Arc<T, A>` / `Vec<T, A>` / `Box<T, A>` (`#[may_dangle] T`), `[false, false]` for
+    /// `Map<S, F>` (holds `Arc<F>`). `None`: not read; every dropped argument is taken as
+    /// strict (but a `Box`'s `#[may_dangle] T`) and the step noted ([`Form::DropFactUnread`],
+    /// [`Lowered::coarse`]): taking it as glue could accept an invalid drop. A row of another
+    /// length than the type's arguments is refused ([`Form::DropFactUnaligned`]).
+    fn drop_strict(&self, _adt: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
+    }
+    /// For each declared lifetime parameter `0..lifetimes` of `adt`, whether dropping `adt` may
+    /// observe that lifetime (via a `Drop` impl, a dropping field whose drop observes it, a
+    /// strict `Drop` arg, or a trait object/opaque/alias in a dropping field). `None` for an ADT
+    /// with a `Drop` impl: every lifetime observed, RFC 1327's rule for a lifetime that is not
+    /// `#[may_dangle]` (the answerer does not read `#[may_dangle]` on lifetimes yet). `None` for
+    /// structural drop glue: not read; every lifetime taken as observed and the step noted
+    /// ([`Form::DropFactUnread`], [`Lowered::coarse`]). A row of another length than the ADT's
+    /// lifetimes is refused ([`Form::DropFactUnaligned`]).
+    fn drop_lifetimes(&self, _adt: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
+    }
+    /// The number of fields of `variant`.
+    fn field_count(&self, adt: ItemKey, variant: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed>;
+    /// Whether the body's generic parameter `index` is bounded by `Copy`.
+    fn param_copy(&self, index: u32) -> blaze_query::Answer<(), blaze_borrow::HeadNeed>;
+    /// Whether a projection `PNode::Alias` in this body is bounded by `Copy` (via its
+    /// associated type item's bounds or the body owner's `where` clauses).
+    fn alias_copy(&self, _alias: PTy) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
+    }
 }
 
 /// The facts the checked record does not hold and the full body needs, beside blaze-flow-lower's
@@ -883,7 +1210,7 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
         }
     }
 
-    pub(crate) fn adt_facts(&self, k: ItemKey, at: At) -> Result<blaze_flow_lower::AdtFacts, LowerError> {
+    pub(crate) fn adt_facts(&self, k: ItemKey, at: At) -> Result<crate::facts::AdtFacts, LowerError> {
         match self.facts.adt(k)? {
             Some(f) => Ok(f),
             None => self.refuse_at(Construct::Malformed, at),

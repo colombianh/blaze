@@ -1613,7 +1613,7 @@ pub fn verify_today(
                 }
             }
             ReadKind::CVariadic => {
-                let _ = blaze_flow_lower::fact_or_none(recorded.c_variadic(item));
+                let _ = blaze_query::fact_or_none(recorded.c_variadic(item));
             }
             ReadKind::LegacyConstGenerics => {
                 recorded.legacy_const_generics(item);
@@ -1640,33 +1640,33 @@ pub fn verify_today(
                 let _ = recorded.opaque_hidden(crate::front2::keys::opaque_of_row(item, index), &args, ground);
             }
             ReadKind::Const => {
-                let _ = blaze_flow_lower::fact_or_none(recorded.const_value(item, &args));
+                let _ = blaze_query::fact_or_none(recorded.const_value(item, &args));
             }
             ReadKind::ConstBlock | ReadKind::Promoted => {
                 let expr = ExprId(u32::try_from(extra).map_err(|_| ReadsError::Question)?);
-                let _ = blaze_flow_lower::fact_or_none(match kind {
+                let _ = blaze_query::fact_or_none(match kind {
                     ReadKind::ConstBlock => recorded.const_block_value(item, expr, &args),
                     _ => recorded.promoted_value(item, expr, &args),
                 });
             }
             ReadKind::Static => {
-                let _ = blaze_flow_lower::fact_or_none(recorded.static_item(item));
+                let _ = blaze_query::fact_or_none(recorded.static_item(item));
             }
             ReadKind::ObjectTrait => {
-                let _ = blaze_flow_lower::fact_or_none(recorded.object_trait(item));
+                let _ = blaze_query::fact_or_none(recorded.object_trait(item));
             }
             ReadKind::DropImpl => {
                 let &[ty] = args.as_slice() else { return Err(ReadsError::Question) };
-                let _ = recorded.drop_impl(ty, ground).map(|a| blaze_flow_lower::fact_or_none(a));
+                let _ = recorded.drop_impl(ty, ground).map(|a| blaze_query::fact_or_none(a));
             }
             ReadKind::Abi => {
-                let _ = blaze_flow_lower::fact_or_none(recorded.abi(item));
+                let _ = blaze_query::fact_or_none(recorded.abi(item));
             }
             ReadKind::Nounwind => {
-                let _ = blaze_flow_lower::fact_or_none(recorded.nounwind(item));
+                let _ = blaze_query::fact_or_none(recorded.nounwind(item));
             }
             ReadKind::TrackCaller => {
-                let _ = recorded.track_caller(Instance { item, args: list }, ground).map(|a| blaze_flow_lower::fact_or_none(a));
+                let _ = recorded.track_caller(Instance { item, args: list }, ground).map(|a| blaze_query::fact_or_none(a));
             }
             ReadKind::Resolve => {
                 let resolved = beyond.resolve(item, list, ground);

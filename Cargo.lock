@@ -240,9 +240,9 @@ version = "0.0.0"
 dependencies = [
  "blaze-body",
  "blaze-body-lower",
+ "blaze-borrow",
  "blaze-build",
  "blaze-consteval",
- "blaze-flow-lower",
  "blaze-ids",
  "blaze-own",
  "blaze-typeck",
@@ -256,6 +256,7 @@ dependencies = [
  "blaze-body",
  "blaze-body-build",
  "blaze-body-lower",
+ "blaze-borrow",
  "blaze-build",
  "blaze-emit",
  "blaze-flow",
@@ -263,6 +264,7 @@ dependencies = [
  "blaze-lir",
  "blaze-math",
  "blaze-own",
+ "blaze-query",
  "blaze-sim",
  "blaze-typeck",
 ]
@@ -273,7 +275,6 @@ version = "0.0.0"
 dependencies = [
  "blaze-body",
  "blaze-borrow",
- "blaze-flow-lower",
  "blaze-own",
  "blaze-query",
  "blaze-typeck",
@@ -305,6 +306,8 @@ dependencies = [
 name = "blaze-build"
 version = "0.0.0"
 dependencies = [
+ "blaze-body",
+ "blaze-borrow",
  "blaze-code",
  "blaze-emit",
  "blaze-flow-lower",
@@ -1012,6 +1015,8 @@ dependencies = [
 name = "blaze-flow-lower"
 version = "0.0.0"
 dependencies = [
+ "blaze-body",
+ "blaze-body-lower",
  "blaze-borrow",
  "blaze-flow",
  "blaze-own",
@@ -1310,6 +1315,7 @@ dependencies = [
  "blaze-body-eval",
  "blaze-body-flow",
  "blaze-body-lower",
+ "blaze-borrow",
  "blaze-build",
  "blaze-build-script",
  "blaze-cas",
@@ -1343,6 +1349,7 @@ dependencies = [
  "blaze-own",
  "blaze-paths",
  "blaze-producers",
+ "blaze-query",
  "blaze-run",
  "blaze-scope",
  "blaze-sim",

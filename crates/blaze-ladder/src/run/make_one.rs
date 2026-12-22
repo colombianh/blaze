@@ -1077,7 +1077,7 @@ impl MakerCore {
             answer: blaze_build::Answer<T, blaze_build::HeadNeed>,
             pending: &core::cell::Cell<Option<blaze_build::HeadNeed>>,
         ) -> Option<T> {
-            blaze_flow_lower::fact_or_none(answer.map_need(|q| {
+            blaze_query::fact_or_none(answer.map_need(|q| {
                 if pending.get().is_none() {
                     pending.set(Some(q));
                 }
@@ -2213,7 +2213,7 @@ fn held_owners_slice<'a, P: FrontEnd>(
             // Its defining fn (`FrontEnd::opaque_definer`); if its head is not loaded yet, note
             // it for `program.opaque_head` before the build.
             blaze_typeck::PNode::Opaque(opaque, _) => match program.opaque_definer(opaque) {
-                Ok(a) => match blaze_flow_lower::fact_or_none(a) { Some(owner) => Some(owner), None => {
+                Ok(a) => match blaze_query::fact_or_none(a) { Some(owner) => Some(owner), None => {
                     if seen_missing_opaques.insert(opaque) {
                         missing_opaques.push(opaque);
                     }
@@ -2283,7 +2283,7 @@ fn owner_needs_check<P: FrontEnd>(program: &P, core: &MakerCore, opaque: Option<
     opaque == Some(owner)
         || match core.asked.get(&owner) {
             None => true,
-            Some(entry) => entry.is_none() &&blaze_flow_lower::fact_or_none( program.fn_index(owner)).is_none(),
+            Some(entry) => entry.is_none() &&blaze_query::fact_or_none( program.fn_index(owner)).is_none(),
         }
 }
 
@@ -2451,7 +2451,7 @@ fn pull_constants<P: FrontEnd>(program: &mut P, core: &mut MakerCore, i: usize, 
     );
     if let Err(refusal) = pull_res {
         let item = refusal.need.item();
-        let path = blaze_flow_lower::fact_or_none(program.item_named(item));
+        let path = blaze_query::fact_or_none(program.item_named(item));
         return Err(RunError::ConstAt { function: named, refusal, path });
     }
     Ok(PullStep::Done)
@@ -2548,7 +2548,7 @@ impl<P: FrontEnd> blaze_build::Adts for CachedFront<'_, P> {
             };
             let has_drop = if let Some(&cached) = self.cache.borrow().drop_impl.get(&adt) {
                 cached
-            } else if let Some(shared) =blaze_flow_lower::fact_or_none( self.front.0.shared_front())
+            } else if let Some(shared) =blaze_query::fact_or_none( self.front.0.shared_front())
                 && let Some(cached) = shared.get_drop_impl(adt)
             {
                 self.cache.borrow_mut().drop_impl.insert(adt, cached);
@@ -2556,7 +2556,7 @@ impl<P: FrontEnd> blaze_build::Adts for CachedFront<'_, P> {
             } else {
                 let found = blaze_build::fact_or_error(self.front.0.adt_drop_impl(self.front.1, trait_, adt, ground.alloc()).map_err(BuildError::Select)?)?;
                 self.cache.borrow_mut().drop_impl.insert(adt, found);
-                if let Some(shared) =blaze_flow_lower::fact_or_none( self.front.0.shared_front()) {
+                if let Some(shared) =blaze_query::fact_or_none( self.front.0.shared_front()) {
                     let _ = shared.put_drop_impl(adt, found);
                 }
                 found
@@ -2586,7 +2586,7 @@ impl<P: FrontEnd> blaze_build::Adts for CachedFront<'_, P> {
             if let Some(&hit) = self.cache.borrow().track_caller.get(&item) {
                 return Ok(Some(hit));
             }
-            if let Some(shared) =blaze_flow_lower::fact_or_none( self.front.0.shared_front())
+            if let Some(shared) =blaze_query::fact_or_none( self.front.0.shared_front())
                 && let Some(hit) = shared.get_track_caller(item)
             {
                 self.cache.borrow_mut().track_caller.insert(item, hit);
@@ -2596,7 +2596,7 @@ impl<P: FrontEnd> blaze_build::Adts for CachedFront<'_, P> {
                 return Ok(None);
             };
             self.cache.borrow_mut().track_caller.insert(item, ans);
-            if let Some(shared) =blaze_flow_lower::fact_or_none( self.front.0.shared_front()) {
+            if let Some(shared) =blaze_query::fact_or_none( self.front.0.shared_front()) {
                 let _ = shared.put_track_caller(item, ans);
             }
             Ok(Some(ans))
@@ -2690,8 +2690,8 @@ impl<'w, P: FrontEnd> Asking<'w, P> {
             self.log.ask_resolve(called, Ok(hit), ground.view(), scratch);
             return Ok(hit);
         }
-        let shared = if blaze_flow_lower::fact_or_none(self.front.front.0.can_share_resolve(called.item, None)) == Some(true) {
-            blaze_flow_lower::fact_or_none(self.front.front.0.shared_front())
+        let shared = if blaze_query::fact_or_none(self.front.front.0.can_share_resolve(called.item, None)) == Some(true) {
+            blaze_query::fact_or_none(self.front.front.0.shared_front())
         } else {
             None
         };
@@ -2699,7 +2699,7 @@ impl<'w, P: FrontEnd> Asking<'w, P> {
         let key_encoded = if let Some(ref shared) = shared {
             let (ok, hit) = shared_resolve_lookup(shared, called.item, called.args, ground, scratch, &mut key_bytes);
             if let Some(hit) = hit
-                && blaze_flow_lower::fact_or_none(self.front.front.0.can_share_resolve(called.item, Some(hit.0))) == Some(true)
+                && blaze_query::fact_or_none(self.front.front.0.can_share_resolve(called.item, Some(hit.0))) == Some(true)
             {
                 self.front.cache.borrow_mut().resolve.insert(key, hit);
                 self.log.ask_resolve(called, Ok(hit), ground.view(), scratch);
@@ -2713,7 +2713,7 @@ impl<'w, P: FrontEnd> Asking<'w, P> {
         if let Ok(hit) = answer {
             self.front.cache.borrow_mut().resolve.insert(key, hit);
             if key_encoded
-                && blaze_flow_lower::fact_or_none(self.front.front.0.can_share_resolve(called.item, Some(hit.0))) == Some(true)
+                && blaze_query::fact_or_none(self.front.front.0.can_share_resolve(called.item, Some(hit.0))) == Some(true)
                 && let Some(ref shared) = shared
             {
                 shared_resolve_publish(shared, key_bytes.as_slice(), hit, ground.view(), scratch);
@@ -2765,8 +2765,8 @@ fn read_fact<T>(answer: blaze_build::Answer<T, blaze_build::HeadNeed>, kind: Rea
 
 impl<P: FrontEnd> reads::Beyond for Today<'_, P> {
     fn resolve(&mut self, item: ItemKey, args: List, ground: &mut PortableTys<'_>) -> Result<(ItemKey, List), blaze_typeck::ResolveError> {
-        let shared = if blaze_flow_lower::fact_or_none(self.program.can_share_resolve(item, None)) == Some(true) {
-            blaze_flow_lower::fact_or_none(self.program.shared_front())
+        let shared = if blaze_query::fact_or_none(self.program.can_share_resolve(item, None)) == Some(true) {
+            blaze_query::fact_or_none(self.program.shared_front())
         } else {
             None
         };
@@ -2775,7 +2775,7 @@ impl<P: FrontEnd> reads::Beyond for Today<'_, P> {
         let key_encoded = if let Some(ref shared) = shared {
             let (ok, hit) = shared_resolve_lookup(shared, item, args, ground, scratch, &mut key_bytes);
             if let Some(hit) = hit
-                && blaze_flow_lower::fact_or_none(self.program.can_share_resolve(item, Some(hit.0))) == Some(true)
+                && blaze_query::fact_or_none(self.program.can_share_resolve(item, Some(hit.0))) == Some(true)
             {
                 return Ok(hit);
             }
@@ -2786,7 +2786,7 @@ impl<P: FrontEnd> reads::Beyond for Today<'_, P> {
         let answer = self.program.resolve(self.i, item, args, ground);
         if let Ok(hit) = answer
             && key_encoded
-            && blaze_flow_lower::fact_or_none(self.program.can_share_resolve(item, Some(hit.0))) == Some(true)
+            && blaze_query::fact_or_none(self.program.can_share_resolve(item, Some(hit.0))) == Some(true)
             && let Some(ref shared) = shared
         {
             shared_resolve_publish(shared, key_bytes.as_slice(), hit, ground.view(), scratch);
@@ -2942,7 +2942,7 @@ pub fn verify_instance<'n, T: Typing<RecordsProgram<'n>>>(
     }
 
     let MakerState { core, fn_frame } = state;
-    let shared = blaze_flow_lower::fact_or_none(program.shared_front());
+    let shared = blaze_query::fact_or_none(program.shared_front());
     // O(reads) fast path: if every read row already matches cached verified answers in
     // `core.work.answers` (or `SharedLazyFront::verify_answers`), return `Verdict::Holds`
     // immediately without freezing `tabled`'s head, decoding questions, or allocating in
@@ -3329,7 +3329,7 @@ pub fn verify_instance<'n, T: Typing<RecordsProgram<'n>>>(
             {
                 break 'asked Ok(Verdict::Stale { kind: ReadKind::Const, item: tabled });
             }
-            let path = blaze_flow_lower::fact_or_none(program.item_named(refusal.need.item()));
+            let path = blaze_query::fact_or_none(program.item_named(refusal.need.item()));
             break 'asked Err(RunError::ConstAt { function: program.function(i).named(), refusal, path });
         }
         let res = verify_rows(program, core, i, tabled, &view, &relaid, fn_alloc);
@@ -3945,7 +3945,7 @@ fn resolve_and_emit_phase<'a, 'f, P: FrontEnd, A: core::alloc::Allocator + Copy>
     // modes without `NeedPoly` or `poly_cache`.
     use blaze_core::wait::Clock as _;
     let resolve_from = work.clock.map(|c| c.now());
-    let interproc_poly = interproc_poly_mode_for(sink,blaze_flow_lower::fact_or_none( program.shared_front()).is_some(), work.interproc_poly);
+    let interproc_poly = interproc_poly_mode_for(sink,blaze_query::fact_or_none( program.shared_front()).is_some(), work.interproc_poly);
     for &called in built.refs.iter() {
         match name_ref(
             program,
@@ -4033,7 +4033,7 @@ fn resolve_and_emit_phase<'a, 'f, P: FrontEnd, A: core::alloc::Allocator + Copy>
     }
     work.poly_stats.generic_calls += round_poly_stats.generic_calls;
     work.poly_stats.canonicalized_calls += round_poly_stats.canonicalized_calls;
-    if let Some(shared) =blaze_flow_lower::fact_or_none( program.shared_front()) {
+    if let Some(shared) =blaze_query::fact_or_none( program.shared_front()) {
         for _ in 0..round_poly_stats.canonicalized_calls {
             shared.record_poly_call(true);
         }
@@ -4330,15 +4330,15 @@ fn build_refusal<P: FrontEnd>(program: &P, function: Named, body: Option<&blaze_
         | BuildError::NoConstValue { item: adt, .. }
         | BuildError::NoPatConstValue { item: adt, .. }
         | BuildError::MissingRecord { item: adt }
-            if let Some(why) =blaze_flow_lower::fact_or_none( program.left_out(adt)) =>
+            if let Some(why) =blaze_query::fact_or_none( program.left_out(adt)) =>
         {
-            return RunError::LeftOut { function, item: adt, path: blaze_flow_lower::fact_or_none(program.item_named(adt)), why: Box::from(why) };
+            return RunError::LeftOut { function, item: adt, path: blaze_query::fact_or_none(program.item_named(adt)), why: Box::from(why) };
         }
-        BuildError::NoAdt { adt } => return RunError::NoAdt { function, adt, path: blaze_flow_lower::fact_or_none(program.item_named(adt)) },
+        BuildError::NoAdt { adt } => return RunError::NoAdt { function, adt, path: blaze_query::fact_or_none(program.item_named(adt)) },
         BuildError::NoStatic { item, .. } | BuildError::NoConstValue { item, .. } | BuildError::NoPatConstValue { item, .. } | BuildError::MissingRecord { item } => {
-            return RunError::ItemRefused { function, error, item, path: blaze_flow_lower::fact_or_none(program.item_named(item)) };
+            return RunError::ItemRefused { function, error, item, path: blaze_query::fact_or_none(program.item_named(item)) };
         }
-        BuildError::Projection { .. } if let Some(why) =blaze_flow_lower::fact_or_none( program.last_projection()) => {
+        BuildError::Projection { .. } if let Some(why) =blaze_query::fact_or_none( program.last_projection()) => {
             return RunError::Projection { function, why };
         }
         _ => None,
@@ -4591,14 +4591,14 @@ impl<P: FrontEnd> crate::front2::poly_canon::AnalysisFacts for FrontPolyFacts<'_
     }
 
     fn intrinsic_which(&self, item: ItemKey) -> Option<blaze_build::intrinsics::Which> {
-        blaze_flow_lower::fact_or_none(self.program.intrinsic(item)).and_then(|intr| match intr {
+        blaze_query::fact_or_none(self.program.intrinsic(item)).and_then(|intr| match intr {
             blaze_build::Intrinsic::Table(w) => Some(w),
             _ => None,
         })
     }
 
     fn is_trait_method(&self, item: ItemKey) -> bool {
-       blaze_flow_lower::fact_or_none( self.program.fn_index(item)).is_some_and(|c| matches!(self.program.function(c).kind, FnKind::Trait(_)))
+       blaze_query::fact_or_none( self.program.fn_index(item)).is_some_and(|c| matches!(self.program.function(c).kind, FnKind::Trait(_)))
     }
 }
 
@@ -4715,8 +4715,8 @@ fn store_poly_concrete<P: FrontEnd>(
         },
     );
     if publish
-        && let Some(shared) =blaze_flow_lower::fact_or_none( program.shared_front())
-        && let Some(root_origin) =blaze_flow_lower::fact_or_none( program.key_origin(root_key, shared.alloc()))
+        && let Some(shared) =blaze_query::fact_or_none( program.shared_front())
+        && let Some(root_origin) =blaze_query::fact_or_none( program.key_origin(root_key, shared.alloc()))
     {
         let salloc = shared.alloc();
         shared.put_poly_usage(
@@ -4785,7 +4785,7 @@ fn cached_witness_free_poly_usage<'f, P: FrontEnd>(
         return Ok((out, *can_canon));
     }
 
-    if let Some(shared) =blaze_flow_lower::fact_or_none( program.shared_front())
+    if let Some(shared) =blaze_query::fact_or_none( program.shared_front())
         && let Some(entry) = shared.get_poly_witness_free(callee_key)
     {
         let mut out: AVec<'f, ParamUse> = AVec::with_capacity_in(entry.usage.len(), alloc);
@@ -4824,8 +4824,8 @@ fn cached_witness_free_poly_usage<'f, P: FrontEnd>(
         (AVec::new_in(alloc), false)
     };
 
-    if let Some(shared) =blaze_flow_lower::fact_or_none( program.shared_front())
-        && let Some(root_origin) =blaze_flow_lower::fact_or_none( program.key_origin(callee_key, shared.alloc()))
+    if let Some(shared) =blaze_query::fact_or_none( program.shared_front())
+        && let Some(root_origin) =blaze_query::fact_or_none( program.key_origin(callee_key, shared.alloc()))
     {
         shared.put_poly_witness_free(callee_key, &root_origin, usage_vec.as_slice(), can_canon);
     }
@@ -4849,7 +4849,7 @@ fn is_whole_body_concrete<P: FrontEnd>(program: &P, row: usize, done: &Checked<'
     if f.abi != blaze_build::Abi::Rust
         || sig.c_variadic
         || !sig.legacy_const_generics.is_empty()
-        || blaze_flow_lower::fact_or_none(program.has_inline_for(row)).unwrap_or(true)
+        || blaze_query::fact_or_none(program.has_inline_for(row)).unwrap_or(true)
         || !done.closures.is_empty()
         || !done.hidden.is_empty()
         || !done.awaited.is_empty()
@@ -4922,19 +4922,19 @@ fn try_load_shared_poly_summary<P: FrontEnd>(
     core: &mut MakerCore,
     root_key: ItemKey,
 ) -> bool {
-    let Some(shared) =blaze_flow_lower::fact_or_none( program.shared_front()) else {
+    let Some(shared) =blaze_query::fact_or_none( program.shared_front()) else {
         return false;
     };
     let Some(entry) = shared.get_poly_usage(root_key) else {
         return false;
     };
     for item in entry.deps.iter() {
-        if blaze_flow_lower::fact_or_none(program.ensure_key_origin(item.key, &item.origin)) != Some(true) {
+        if blaze_query::fact_or_none(program.ensure_key_origin(item.key, &item.origin)) != Some(true) {
             return false;
         }
     }
     for item in entry.adt_deps.iter() {
-        if blaze_flow_lower::fact_or_none(program.ensure_key_origin(item.key, &item.origin)) != Some(true) {
+        if blaze_query::fact_or_none(program.ensure_key_origin(item.key, &item.origin)) != Some(true) {
             return false;
         }
     }
@@ -4974,7 +4974,7 @@ fn compute_poly_summary<P: FrontEnd, T: Typing<P>>(
     // interprocedural canonicalization or speculative `core.try_ensure` (Rule 25). Guard here as
     // well so callee-side lookup can never observe depth-0 instance-side summaries published to
     // `SharedLazyFront::poly_usage`.
-   if blaze_flow_lower::fact_or_none(program.shared_front()).is_some() {
+   if blaze_query::fact_or_none(program.shared_front()).is_some() {
         store_poly_concrete(core, root_key, false, false, &*program);
         return Ok(());
     }
@@ -5046,8 +5046,8 @@ fn compute_poly_summary<P: FrontEnd, T: Typing<P>>(
                     && arg_list != List::EMPTY
                     && !visited.contains(&callee_key)
                 {
-                    let is_trait =blaze_flow_lower::fact_or_none( program.fn_index(callee_key)).is_some_and(|c| matches!(program.function(c).kind, FnKind::Trait(_)));
-                    if !is_trait &&blaze_flow_lower::fact_or_none( program.intrinsic(callee_key)).is_none() &&blaze_flow_lower::fact_or_none( program.ctor_of(callee_key)).is_none() {
+                    let is_trait =blaze_query::fact_or_none( program.fn_index(callee_key)).is_some_and(|c| matches!(program.function(c).kind, FnKind::Trait(_)));
+                    if !is_trait &&blaze_query::fact_or_none( program.intrinsic(callee_key)).is_none() &&blaze_query::fact_or_none( program.ctor_of(callee_key)).is_none() {
                         queue.push((callee_key, next_depth));
                     }
                 }
@@ -5057,8 +5057,8 @@ fn compute_poly_summary<P: FrontEnd, T: Typing<P>>(
             for idx in 0..done.callees.len() {
                 let callee_key = callee_items[idx];
                 if callee_args[idx] != List::EMPTY && !visited.contains(&callee_key) {
-                    let is_trait =blaze_flow_lower::fact_or_none( program.fn_index(callee_key)).is_some_and(|c| matches!(program.function(c).kind, FnKind::Trait(_)));
-                    if !is_trait &&blaze_flow_lower::fact_or_none( program.intrinsic(callee_key)).is_none() &&blaze_flow_lower::fact_or_none( program.ctor_of(callee_key)).is_none() {
+                    let is_trait =blaze_query::fact_or_none( program.fn_index(callee_key)).is_some_and(|c| matches!(program.function(c).kind, FnKind::Trait(_)));
+                    if !is_trait &&blaze_query::fact_or_none( program.intrinsic(callee_key)).is_none() &&blaze_query::fact_or_none( program.ctor_of(callee_key)).is_none() {
                         queue.push((callee_key, next_depth));
                     }
                 }
@@ -5247,7 +5247,7 @@ fn finish_poly_summary<P: FrontEnd>(
                             unmade = Some(RunError::NoAdt {
                                 function: program.function(root_row).named(),
                                 adt: k,
-                                path: blaze_flow_lower::fact_or_none(program.item_named(k)),
+                                path: blaze_query::fact_or_none(program.item_named(k)),
                             });
                         }
                     }
@@ -5266,7 +5266,7 @@ fn finish_poly_summary<P: FrontEnd>(
                     Some(tr) => {
                         let local = core.work.query_cache.borrow().drop_impl.get(&k).copied();
                         let cached = local.or_else(|| {
-                            let hit =blaze_flow_lower::fact_or_none( program.shared_front())?.get_drop_impl(k)?;
+                            let hit =blaze_query::fact_or_none( program.shared_front())?.get_drop_impl(k)?;
                             core.work.query_cache.borrow_mut().drop_impl.insert(k, hit);
                             Some(hit)
                         });
@@ -5284,7 +5284,7 @@ fn finish_poly_summary<P: FrontEnd>(
                                         }
                                     };
                                     core.work.query_cache.borrow_mut().drop_impl.insert(k, opt);
-                                    if let Some(shared) =blaze_flow_lower::fact_or_none( program.shared_front()) {
+                                    if let Some(shared) =blaze_query::fact_or_none( program.shared_front()) {
                                         let _ = shared.put_drop_impl(k, opt);
                                     }
                                     Some(opt.is_some())
@@ -5420,15 +5420,15 @@ fn finish_poly_summary<P: FrontEnd>(
     if publish
         && !had_ensure_err
         && !unresolved_adts
-        && let Some(shared) =blaze_flow_lower::fact_or_none( program.shared_front())
-        && let Some(root_origin) =blaze_flow_lower::fact_or_none( program.key_origin(root_key, shared.alloc()))
+        && let Some(shared) =blaze_query::fact_or_none( program.shared_front())
+        && let Some(root_origin) =blaze_query::fact_or_none( program.key_origin(root_key, shared.alloc()))
     {
         let salloc = shared.alloc();
         let mut shared_deps = blaze_own::Vec::with_capacity_in(deps.len(), salloc);
         let mut shared_adts = blaze_own::Vec::with_capacity_in(adt_deps.len(), salloc);
         let mut all_origins = true;
         for &dep in deps.iter() {
-            match blaze_flow_lower::fact_or_none(program.key_origin(dep, salloc)) {
+            match blaze_query::fact_or_none(program.key_origin(dep, salloc)) {
                 Some(origin) => shared_deps.push(SharedPolyItem { key: dep, origin }),
                 None => {
                     all_origins = false;
@@ -5438,7 +5438,7 @@ fn finish_poly_summary<P: FrontEnd>(
         }
         if all_origins {
             for &adt_k in adt_deps.iter() {
-                match blaze_flow_lower::fact_or_none(program.key_origin(adt_k, salloc)) {
+                match blaze_query::fact_or_none(program.key_origin(adt_k, salloc)) {
                     Some(origin @ SharedKeyOrigin::Item(_)) => {
                         shared_adts.push(SharedPolyItem { key: adt_k, origin });
                     }
@@ -5643,7 +5643,7 @@ fn prepare_poly_instance_reuse<'f, P: FrontEnd, T: Typing<P>>(
                                 return Err(RunError::NoAdt {
                                     function: fn_name(),
                                     adt: adt_k,
-                                    path: blaze_flow_lower::fact_or_none(program.item_named(adt_k)),
+                                    path: blaze_query::fact_or_none(program.item_named(adt_k)),
                                 });
                             };
                             if has_drop_trait
@@ -5886,7 +5886,7 @@ fn poly_arg_info<'f, P: FrontEnd>(
             Ok(id) => id,
             Err(err) => match err.why {
                 Refusal::NoAdt(adt) => {
-                    return Err(RunError::NoAdt { function: name(), adt, path: blaze_flow_lower::fact_or_none(program.item_named(adt)) });
+                    return Err(RunError::NoAdt { function: name(), adt, path: blaze_query::fact_or_none(program.item_named(adt)) });
                 }
                 Refusal::Missing(m) => {
                     return Err(RunError::Build { function: name(), error: BuildError::MissingRecord { item: m.item }, range: None });
@@ -5936,7 +5936,7 @@ fn poly_arg_info<'f, P: FrontEnd>(
     ) {
         Ok(b) => b,
         Err(NeedsDropError::NoAdt { adt }) => {
-            return Err(RunError::NoAdt { function: name(), adt, path: blaze_flow_lower::fact_or_none(program.item_named(adt)) });
+            return Err(RunError::NoAdt { function: name(), adt, path: blaze_query::fact_or_none(program.item_named(adt)) });
         }
         // Every other refusal is the instance's (rule 3): "needs drop" in its place kept the
         // argument concrete by what this worker had loaded, and hid the refusal.
@@ -6141,7 +6141,7 @@ fn canonicalize_callee<'f, P: FrontEnd>(
             let has_drop_trait =crate::run::run_fact(program.drop_trait())?.is_some();
             for &adt_k in cached.adt_deps.iter() {
                 let Some(adt) = LayoutFacts::adt(world, adt_k) else {
-                    return Err(RunError::NoAdt { function: name(), adt: adt_k, path: blaze_flow_lower::fact_or_none(program.item_named(adt_k)) });
+                    return Err(RunError::NoAdt { function: name(), adt: adt_k, path: blaze_query::fact_or_none(program.item_named(adt_k)) });
                 };
                 // Only ask `world.drop_impl` with `List::EMPTY` for non-generic ADTs: passing
                 // `List::EMPTY` for a generic ADT (`Vec<T, A>`, `Option<T>`, etc.) is ill-typed
@@ -6175,7 +6175,7 @@ fn bodied<P: FrontEnd>(program: &P, checked: &[Option<Checked<'static>>], c: usi
     if f.body.is_some() || checked.get(c).is_some_and(Option::is_some) {
         return true;
     }
-    f.kind != FnKind::Foreign &&blaze_flow_lower::fact_or_none( program.intrinsic(f.key)).is_none()
+    f.kind != FnKind::Foreign &&blaze_query::fact_or_none( program.intrinsic(f.key)).is_none()
 }
 
 /// build_from's vtable loop for one vtable the body names, by name: the method words and the
@@ -6744,10 +6744,10 @@ impl<'n, G: Grant, T: Typing<RecordsProgram<'n>>> Maker<'n, G, T> {
             return None;
         }
         let (program, state) = self.made.as_mut()?;
-        let i =blaze_flow_lower::fact_or_none( program.fn_index(tabled))?;
+        let i =blaze_query::fact_or_none( program.fn_index(tabled))?;
         let function = program.function(i);
-       if blaze_flow_lower::fact_or_none(program.ctor_of(tabled)).is_some()
-            || Some(tabled) == blaze_flow_lower::fact_or_none(program.fn_lang(FnLang::DropInPlace))
+       if blaze_query::fact_or_none(program.ctor_of(tabled)).is_some()
+            || Some(tabled) == blaze_query::fact_or_none(program.fn_lang(FnLang::DropInPlace))
             || matches!(function.kind, FnKind::Foreign)
         {
             return None;
@@ -6885,7 +6885,7 @@ impl<'n, G: Grant, T: Typing<RecordsProgram<'n>>> Maker<'n, G, T> {
                 }
                 let args = match view.list(args) {
                     Ok([]) => None,
-                    _ => Some(crate::callee_shown::args_shown(view, args, &|k| blaze_flow_lower::fact_or_none(program.item_named(k)))),
+                    _ => Some(crate::callee_shown::args_shown(view, args, &|k| blaze_query::fact_or_none(program.item_named(k)))),
                 };
                 (item, args)
             }
@@ -6921,7 +6921,7 @@ impl<'n, G: Grant, T: Typing<RecordsProgram<'n>>> Maker<'n, G, T> {
                 }
                 let args_str = match view.list(args) {
                     Ok([]) => None,
-                    _ => Some(crate::callee_shown::args_shown(view, args, &|k| blaze_flow_lower::fact_or_none(program.item_named(k)))),
+                    _ => Some(crate::callee_shown::args_shown(view, args, &|k| blaze_query::fact_or_none(program.item_named(k)))),
                 };
                 (item, args_str)
             }
@@ -7564,7 +7564,7 @@ fn classify_needs_drop_iter<P: FrontEnd>(
                 sp += 1;
             }
             PNode::Adt(k, args) => {
-                if program.lang_item(LangItem::ManuallyDrop).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k) {
+                if program.lang_item(LangItem::ManuallyDrop).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k) {
                     continue;
                 }
                 if match program.lang_item(LangItem::OwnedBox) {
@@ -7576,7 +7576,7 @@ fn classify_needs_drop_iter<P: FrontEnd>(
                 if crate::front2::drop_with::may_have_destructor(program, fn_index, k, alloc) {
                     return if inside_adt_arg { NeedsDrop::Generic } else { NeedsDrop::Yes };
                 }
-                let Some(info) =blaze_flow_lower::fact_or_none( program.adt(k)) else {
+                let Some(info) =blaze_query::fact_or_none( program.adt(k)) else {
                     return NeedsDrop::Yes;
                 };
                 if matches!(info.kind, blaze_typeck::AdtKind::Union) {
@@ -8265,7 +8265,7 @@ pub extern "C" fn main() -> i32 {
 
         let frame = blaze_mem::Frame::new(blaze_mem::tag::Tag::Infer).expect("frame");
         let mut lazy = LazyProgram::new(&names, &frame, &files, Some(main_key), alloc).unwrap_or_else(|e| panic!("lazy: {e}"));
-        let call_once_key = blaze_flow_lower::fact_or_none(lazy.lang_trait_fn(LangItem::FnOnce, "call_once")).expect("FnOnce::call_once lang item");
+        let call_once_key = blaze_query::fact_or_none(lazy.lang_trait_fn(LangItem::FnOnce, "call_once")).expect("FnOnce::call_once lang item");
         let mut state = MakerState::new(
             &lazy,
             main_key,

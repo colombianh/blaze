@@ -1107,7 +1107,7 @@ fn real_typeck_body_lower_algebra_fma_body_build_native_lir_pipeline() {
     use blaze_build::intrinsics::target::{Target as IntrTarget, float::{FloatCall, FloatFn, Shape}};
     use blaze_build::layout::{LayoutFacts, Missing, ReprAttrs, ValidRange};
     use blaze_build::{Abi, Adts, Intrinsic, OverflowChecks, Panic, Subst};
-    use blaze_flow_lower::{AdtFacts, CalleeFacts, Facts};
+    use blaze_body_lower::{AdtFacts, CalleeFacts, Facts};
     use blaze_lir::eval::{Outcome, Val, run_in};
     use blaze_typeck::fixture::{Bb, Fx};
     use blaze_typeck::{
@@ -1138,35 +1138,35 @@ fn real_typeck_body_lower_algebra_fma_body_build_native_lir_pipeline() {
         floats: &'a [(TyExprId, f64)],
     }
     impl Facts for FloatFacts<'_> {
-        fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts { &blaze_flow_lower::NoRegions }
-        fn region_tys(&self) -> Option<blaze_typeck::PTys<'_>> { None }
-        fn adt_variances(&self, _: ItemKey) -> Option<&[blaze_flow_lower::Variance]> { None }
-        fn implied_bounds(&self) -> Option<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)])> { None }
-        fn constant_initializer(&self) -> bool { false }
-        fn fn_binders(&self) -> bool { true }
-        fn closure_bodies_checked(&self) -> bool { false }
-        fn closure_requirements(&self, _: TyExprId) -> &[blaze_flow_lower::Requirement] { &[] }
-        fn async_bodies_checked(&self) -> bool { false }
-        fn is_future(&self, _: PTy) -> Option<bool> { None }
-        fn shape(&self, _: ItemKey) -> Option<blaze_flow_lower::Shape<'_>> { None }
-        fn object_trait_lifetimes(&self, _: ItemKey) -> Option<bool> { None }
-        fn call_bounds(&self, _: ItemKey) -> Option<blaze_flow_lower::CallBounds<'_>> { None }
-        fn trait_lifetimes(&self, _: ItemKey) -> Option<u32> { None }
-        fn alias_lifetimes(&self, _: ItemKey, _: Name) -> Option<u32> { None }
-        fn ties(&self, _: ItemKey) -> Option<blaze_flow_lower::Ties<'_>> { None }
-        fn field_param(&self, _: ItemKey, _: u32, _: u32) -> Option<u32> { None }
-        fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> Option<blaze_flow_lower::FieldLead> { None }
-        fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> Option<&[blaze_flow_lower::FieldRegion]> { None }
-        fn copy_args(&self, _: ItemKey) -> Option<&[bool]> { None }
-        fn adt(&self, _: ItemKey) -> Option<AdtFacts> {
-            Some(AdtFacts { copy: true, drop_impl: false, needs_drop: false, lifetimes: 0, union: false, is_enum: false, is_box: false })
+        fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts { &blaze_body_lower::NoRegions }
+        fn region_tys(&self) -> blaze_query::Answer<blaze_typeck::PTys<'_>, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn adt_variances(&self, _: ItemKey) -> blaze_query::Answer<&[blaze_borrow::Variance], blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn implied_bounds(&self) -> blaze_query::Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn constant_initializer(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn fn_binders(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> { blaze_query::Answer::have(()) }
+        fn closure_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn closure_requirements(&self, _: TyExprId) -> &[blaze_body_lower::Requirement] { &[] }
+        fn async_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn is_future(&self, _: PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn shape(&self, _: ItemKey) -> blaze_query::Answer<blaze_body_lower::Shape<'_>, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn object_trait_lifetimes(&self, _: ItemKey) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn call_bounds(&self, _: ItemKey) -> blaze_query::Answer<blaze_body_lower::CallBounds<'_>, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn trait_lifetimes(&self, _: ItemKey) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn alias_lifetimes(&self, _: ItemKey, _: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn ties(&self, _: ItemKey) -> blaze_query::Answer<blaze_body_lower::Ties<'_>, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn field_param(&self, _: ItemKey, _: u32, _: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> blaze_query::Answer<blaze_body_lower::FieldLead, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> blaze_query::Answer<&[blaze_borrow::FieldRegion], blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn copy_args(&self, _: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn adt(&self, _: ItemKey) -> blaze_query::Answer<AdtFacts, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::have(AdtFacts { copy: true, drop_impl: false, needs_drop: false, lifetimes: 0, union: false, is_enum: false, is_box: false })
         }
-        fn callee(&self, _: ItemKey) -> Option<CalleeFacts> {
-            Some(CalleeFacts { writes_lifetimes: false, self_ref: false, c_variadic: false })
+        fn callee(&self, _: ItemKey) -> blaze_query::Answer<CalleeFacts, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::have(CalleeFacts { writes_lifetimes: false, self_ref: false, c_variadic: false })
         }
-        fn field(&self, _: ItemKey, _: u32, _: Name) -> Option<u32> { None }
-        fn field_count(&self, _: ItemKey, _: u32) -> Option<u32> { None }
-        fn param_copy(&self, _: u32) -> bool { true }
+        fn field(&self, _: ItemKey, _: u32, _: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn field_count(&self, _: ItemKey, _: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> { blaze_query::Answer::absent() }
+        fn param_copy(&self, _: u32) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> { blaze_query::Answer::have(()) }
     }
     impl BodyFacts for FloatFacts<'_> {
         fn float_lit(&self, e: TyExprId) -> Option<u128> {

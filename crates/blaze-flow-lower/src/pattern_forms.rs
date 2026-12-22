@@ -55,7 +55,7 @@ use blaze_own::Vec;
 use blaze_typeck::{ExprId, List, Mutbl, Name, PNode, Pat, PatId};
 use core::alloc::Allocator;
 
-use crate::identity::Identity;
+use blaze_body::LocalKind;
 use crate::{Facts, Form, Lower, Plant, Refusal, TyD};
 
 /// One pass of the binding walk over a pattern.
@@ -165,7 +165,7 @@ impl<F: Facts, A: Allocator + Copy, R: crate::one_call::CallRule> Lower<'_, '_, 
             return Ok(Local(l));
         }
         let l = self.new_local_with(lt, false, None, root)?;
-        self.name_local(l, Identity::Binding(first));
+        self.name_local(l, LocalKind::Binding(first));
         self.set_pat_local(p, l.0);
         if first != p {
             self.set_pat_local(first, l.0);
@@ -206,7 +206,7 @@ impl<F: Facts, A: Allocator + Copy, R: crate::one_call::CallRule> Lower<'_, '_, 
         let r = self.new_local_with(rt, false, None, root)?;
         // Named as the binding: the reference is dead before the by-value binding is made
         // (`GuardMoves`), so no suspension holds both under one identity (`Form::IdentityTwice`).
-        self.name_local(r, Identity::Binding(first));
+        self.name_local(r, LocalKind::Binding(first));
         // Live for the guard: its span is the guard's.
         self.b.stmt(StmtKind::StorageLive(r), self.span(g));
         self.vars.push(r);

@@ -24,7 +24,7 @@ use blaze_typeck::{
 };
 
 use crate::scope::Binding;
-use crate::{At, BodyFacts, Construct, DiscrInt, Lower, LowerError, MOST_POSITIONS};
+use crate::{At, BodyFacts, Construct, DiscrInt, FieldLead, Lower, LowerError, MOST_POSITIONS};
 
 /// Most implicit dereferences one pattern takes.
 const MOST_PEELS: u32 = 64;
@@ -523,11 +523,18 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
         e: ExprId,
         span: Span,
     ) -> Result<(), LowerError> {
-        let scalar = matches!(
-            self.node(ty, At::Pat(p))?,
-            PNode::Int(_) | PNode::Uint(_) | PNode::Bool | PNode::Char | PNode::Float(_)
-        );
-        if !scalar {
+        let node = self.node(ty, At::Pat(p))?;
+        let scalar = matches!(node, PNode::Int(_) | PNode::Uint(_) | PNode::Bool | PNode::Char | PNode::Float(_));
+        // A single-field newtype has one scalar layout (gimli's `DwAt(u16)` constants):
+        // compare it as its scalar value (body-build/eval compare one-scalar aggregates by
+        // their bits). Other aggregates use the structural forms not lowered here yet.
+        let newtype = match node {
+            PNode::Adt(k, _) if !self.adt_facts(k, At::Pat(p))?.is_enum => {
+                self.facts.field_count(k, 0)? == Some(1)
+            }
+            _ => false,
+        };
+        if !scalar && !newtype {
             return self.refuse_pat(Construct::ValuePattern, p);
         }
         let args = self.ck.pat_const_args_of(p).unwrap_or(EMPTY_LIST);
@@ -735,6 +742,98 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
         Ok(())
     }
 
+    /// Whether a value of type `ty` has no values, by the conservative structural rule:
+    /// `!`, an enum with no inhabited variant, or a struct/tuple/array with an uninhabited
+    /// field. Unknown facts answer `false` (inhabited).
+    fn ty_uninhabited(&self, ty: PTy, at: At, depth: u32) -> Result<bool, LowerError> {
+        if depth >= 32 {
+            return Ok(false);
+        }
+        match self.node(ty, at)? {
+            PNode::Never => Ok(true),
+            PNode::Tuple(l) => {
+                for &e in self.list(l, at)? {
+                    if self.ty_uninhabited(e, at, depth + 1)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            PNode::Array(e, _) => self.ty_uninhabited(e, at, depth + 1),
+            PNode::Adt(k, args) => {
+                let facts = self.adt_facts(k, at)?;
+                if facts.union {
+                    return Ok(false);
+                }
+                let args = self.list(args, at)?;
+                let Some(n0) = self.facts.field_count(k, 0)? else { return Ok(facts.is_enum) };
+                if !facts.is_enum {
+                    return self.variant_uninhabited(k, 0, n0, args, at, depth);
+                }
+                let mut v = 0u32;
+                let mut n = n0;
+                let mut count = 0u32;
+                loop {
+                    if !self.variant_uninhabited(k, v, n, args, at, depth)? {
+                        return Ok(false);
+                    }
+                    count += 1;
+                    if count > 65_536 {
+                        return Ok(false);
+                    }
+                    v = match v.checked_add(1) {
+                        Some(x) => x,
+                        None => return Ok(false),
+                    };
+                    let Some(next) = self.facts.field_count(k, v)? else { break };
+                    n = next;
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Whether variant `v` of `k` has an uninhabited field at `args` (only a field declared
+    /// as a bare type parameter is followed; any other declared field is taken inhabited).
+    fn variant_uninhabited(&self, k: ItemKey, v: u32, n: u32, args: &[PTy], at: At, depth: u32) -> Result<bool, LowerError> {
+        for f in 0..n {
+            if let Some(FieldLead::Param(i)) = self.facts.field_lead(k, v, f)?
+                && let Ok(idx) = usize::try_from(i)
+                && let Some(&ft) = args.get(idx)
+                && self.ty_uninhabited(ft, at, depth + 1)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the only inhabited variant of `adt` at its pattern's arguments is `variant`:
+    /// `Err(e)` on `Result<!, E>` is then an irrefutable pattern.
+    fn variant_is_only_inhabited(&self, q: PatId, adt: ItemKey, variant: u32) -> Result<bool, LowerError> {
+        let ty = self.pat_ty(q)?;
+        let PNode::Adt(_, args) = self.node(ty, At::Pat(q))? else { return Ok(false) };
+        let args = self.list(args, At::Pat(q))?;
+        let mut v = 0u32;
+        let mut count = 0u32;
+        loop {
+            let Some(n) = self.facts.field_count(adt, v)? else { break };
+            if v != variant && !self.variant_uninhabited(adt, v, n, args, At::Pat(q), 0)? {
+                return Ok(false);
+            }
+            count += 1;
+            if count > 65_536 {
+                return Ok(false);
+            }
+            v = match v.checked_add(1) {
+                Some(x) => x,
+                None => return Ok(false),
+            };
+        }
+        Ok(count > 0 && variant < count)
+    }
+
     /// Whether `p` matches every value of its type (no literal, range, slice, or enum variant
     /// test).
     fn irrefutable(&self, p: PatId) -> Result<bool, LowerError> {
@@ -760,15 +859,19 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
                 Pat::Ref { inner, .. } => work.push(inner),
                 Pat::Tuple { elems, .. } => work.extend_from_slice(self.pats_in(elems, q)?),
                 Pat::TupleStruct { elems, .. } => {
-                    let (adt, _) = self.ctor_of(q)?;
-                    if self.adt_facts(adt, At::Pat(q))?.is_enum {
+                    let (adt, variant) = self.ctor_of(q)?;
+                    if self.adt_facts(adt, At::Pat(q))?.is_enum
+                        && !self.variant_is_only_inhabited(q, adt, variant)?
+                    {
                         return Ok(false);
                     }
                     work.extend_from_slice(self.pats_in(elems, q)?);
                 }
                 Pat::Struct { fields, .. } => {
-                    let (adt, _) = self.ctor_of(q)?;
-                    if self.adt_facts(adt, At::Pat(q))?.is_enum {
+                    let (adt, variant) = self.ctor_of(q)?;
+                    if self.adt_facts(adt, At::Pat(q))?.is_enum
+                        && !self.variant_is_only_inhabited(q, adt, variant)?
+                    {
                         return Ok(false);
                     }
                     for fp in self.field_pats_in(fields, q)? {
@@ -776,8 +879,10 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
                     }
                 }
                 Pat::Path(_) => {
-                    let (adt, _) = self.ctor_of(q)?;
-                    if self.adt_facts(adt, At::Pat(q))?.is_enum {
+                    let (adt, variant) = self.ctor_of(q)?;
+                    if self.adt_facts(adt, At::Pat(q))?.is_enum
+                        && !self.variant_is_only_inhabited(q, adt, variant)?
+                    {
                         return Ok(false);
                     }
                 }

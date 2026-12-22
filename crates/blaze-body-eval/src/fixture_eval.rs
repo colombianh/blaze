@@ -12,7 +12,8 @@ use blaze_consteval::{
     Settle, fact_or_need, lit,
 };
 use blaze_consteval::{LayoutFacts, Layouts};
-use blaze_flow_lower::{AdtFacts, CalleeFacts, FieldLead, FieldRegion, Facts, NoRegions, Requirement, Variance};
+use blaze_body_lower::{AdtFacts, CalleeFacts, FieldLead, Facts, NoRegions, Requirement};
+use blaze_borrow::{FieldRegion, Variance};
 use blaze_own::Alloc;
 use blaze_typeck::{
     AdtKind, ClosureKind, ExprId, Fetch, FloatTy, IntTy, ItemKey, Name, PNode, PTy, PatId,
@@ -91,12 +92,12 @@ impl<'a> FixtureFacts<'a> {
     }
 }
 
-fn absent<T>() -> Answer<T, blaze_flow_lower::HeadNeed> {
+fn absent<T>() -> Answer<T, blaze_borrow::HeadNeed> {
     Answer::absent()
 }
 
 impl Facts for FixtureFacts<'_> {
-    fn adt(&self, adt: ItemKey) -> Answer<AdtFacts, blaze_flow_lower::HeadNeed> {
+    fn adt(&self, adt: ItemKey) -> Answer<AdtFacts, blaze_borrow::HeadNeed> {
         let Some(a) = LayoutFacts::adt(self.world, adt) else { return absent() };
         let drop_impl = self.world.drop_impl_on_key(adt);
         Answer::have(AdtFacts {
@@ -110,27 +111,27 @@ impl Facts for FixtureFacts<'_> {
         })
     }
 
-    fn callee(&self, _item: ItemKey) -> Answer<CalleeFacts, blaze_flow_lower::HeadNeed> {
+    fn callee(&self, _item: ItemKey) -> Answer<CalleeFacts, blaze_borrow::HeadNeed> {
         Answer::have(CalleeFacts { writes_lifetimes: false, self_ref: false, c_variadic: false })
     }
 
-    fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts {
+    fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts {
         &NoRegions
     }
 
-    fn region_tys(&self) -> Answer<blaze_typeck::PTys<'_>, blaze_flow_lower::HeadNeed> {
+    fn region_tys(&self) -> Answer<blaze_typeck::PTys<'_>, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn adt_variances(&self, _adt: ItemKey) -> Answer<&[Variance], blaze_flow_lower::HeadNeed> {
+    fn adt_variances(&self, _adt: ItemKey) -> Answer<&[Variance], blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn implied_bounds(&self) -> Answer<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)]), blaze_flow_lower::HeadNeed> {
+    fn implied_bounds(&self) -> Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn constant_initializer(&self) -> Answer<(), blaze_flow_lower::HeadNeed> {
+    fn constant_initializer(&self) -> Answer<(), blaze_borrow::HeadNeed> {
         if self.world.item_is_const_initializer(self.typed.body.owner) {
             Answer::have(())
         } else {
@@ -138,11 +139,11 @@ impl Facts for FixtureFacts<'_> {
         }
     }
 
-    fn fn_binders(&self) -> Answer<(), blaze_flow_lower::HeadNeed> {
+    fn fn_binders(&self) -> Answer<(), blaze_borrow::HeadNeed> {
         Answer::have(())
     }
 
-    fn closure_bodies_checked(&self) -> Answer<(), blaze_flow_lower::HeadNeed> {
+    fn closure_bodies_checked(&self) -> Answer<(), blaze_borrow::HeadNeed> {
         Answer::have(())
     }
 
@@ -150,39 +151,39 @@ impl Facts for FixtureFacts<'_> {
         &[]
     }
 
-    fn async_bodies_checked(&self) -> Answer<(), blaze_flow_lower::HeadNeed> {
+    fn async_bodies_checked(&self) -> Answer<(), blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn is_future(&self, _ty: PTy) -> Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn is_future(&self, _ty: PTy) -> Answer<bool, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn shape(&self, _item: ItemKey) -> Answer<blaze_flow_lower::Shape<'_>, blaze_flow_lower::HeadNeed> {
+    fn shape(&self, _item: ItemKey) -> Answer<blaze_body_lower::Shape<'_>, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn object_trait_lifetimes(&self, _trait_: ItemKey) -> Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn object_trait_lifetimes(&self, _trait_: ItemKey) -> Answer<bool, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn call_bounds(&self, _item: ItemKey) -> Answer<blaze_flow_lower::CallBounds<'_>, blaze_flow_lower::HeadNeed> {
+    fn call_bounds(&self, _item: ItemKey) -> Answer<blaze_body_lower::CallBounds<'_>, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn trait_lifetimes(&self, _trait_: ItemKey) -> Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn trait_lifetimes(&self, _trait_: ItemKey) -> Answer<u32, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn alias_lifetimes(&self, _trait_: ItemKey, _name: Name) -> Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn alias_lifetimes(&self, _trait_: ItemKey, _name: Name) -> Answer<u32, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn ties(&self, _item: ItemKey) -> Answer<blaze_flow_lower::Ties<'_>, blaze_flow_lower::HeadNeed> {
+    fn ties(&self, _item: ItemKey) -> Answer<blaze_body_lower::Ties<'_>, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn field(&self, adt: ItemKey, variant: u32, name: Name) -> Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn field(&self, adt: ItemKey, variant: u32, name: Name) -> Answer<u32, blaze_borrow::HeadNeed> {
         let Some(a) = self.adt(adt) else { return absent() };
         let Some(v) = a.variants.get(variant as usize) else { return absent() };
         let start = v.fields.start as usize;
@@ -196,29 +197,29 @@ impl Facts for FixtureFacts<'_> {
         absent()
     }
 
-    fn field_param(&self, _adt: ItemKey, _variant: u32, _field: u32) -> Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn field_param(&self, _adt: ItemKey, _variant: u32, _field: u32) -> Answer<u32, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn field_lead(&self, _adt: ItemKey, _variant: u32, _field: u32) -> Answer<FieldLead, blaze_flow_lower::HeadNeed> {
+    fn field_lead(&self, _adt: ItemKey, _variant: u32, _field: u32) -> Answer<FieldLead, blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn field_regions(&self, _adt: ItemKey, _variant: u32, _field: u32) -> Answer<&[FieldRegion], blaze_flow_lower::HeadNeed> {
+    fn field_regions(&self, _adt: ItemKey, _variant: u32, _field: u32) -> Answer<&[FieldRegion], blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn copy_args(&self, _adt: ItemKey) -> Answer<&[bool], blaze_flow_lower::HeadNeed> {
+    fn copy_args(&self, _adt: ItemKey) -> Answer<&[bool], blaze_borrow::HeadNeed> {
         absent()
     }
 
-    fn field_count(&self, adt: ItemKey, variant: u32) -> Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn field_count(&self, adt: ItemKey, variant: u32) -> Answer<u32, blaze_borrow::HeadNeed> {
         let Some(a) = self.adt(adt) else { return absent() };
         let Some(v) = a.variants.get(variant as usize) else { return absent() };
         Answer::have(v.fields.len)
     }
 
-    fn param_copy(&self, _index: u32) -> Answer<(), blaze_flow_lower::HeadNeed> {
+    fn param_copy(&self, _index: u32) -> Answer<(), blaze_borrow::HeadNeed> {
         absent()
     }
 }

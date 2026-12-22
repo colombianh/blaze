@@ -26,7 +26,11 @@ blaze-typeck.workspace = true
 blaze-lir.workspace = true
 # `Alloc`: the allocator `Checked` is in.
 blaze-own.workspace = true
-# `Identity`: the flow layer's table of identities a coroutine's state is keyed by (ASYNC.md P8).
+# `LocalKind`: a coroutine state's saved locals are keyed by body-local identity (ASYNC.md P8).
+blaze-body.workspace = true
+# `HeadNeed`: query-answer need (rehomed from blaze-flow-lower).
+blaze-borrow.workspace = true
+# `Refusal`: lowering refusal type still named by CoroutineRecipe.
 blaze-flow-lower.workspace = true
 # `ContentId` and `Hasher`: an instance's key.
 blaze-ids.workspace = true

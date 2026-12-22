@@ -42,31 +42,10 @@ use blaze_flow::Local;
 use blaze_typeck::{BodyView, Mutbl, PTy};
 
 use crate::coroutine::LoweredAsync;
-use crate::identity::Identity;
+use blaze_body::LocalKind;
 use crate::{Form, Refusal, range_of};
 
-/// One saved local: its type in the body's record (`Checked::types`), `Some(m)` when the local
-/// is a reference `&m` to that type the record does not name (`LoweredAsync::local_wrap`: an
-/// `.await`'s pin, a capture's reference argument), and what it stands for (identity.rs: the
-/// key the builder looks it up by, async-P8-4). No two saved locals of a recipe share one.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct SavedLocal {
-    pub ty: PTy,
-    pub wrap: Option<Mutbl>,
-    pub identity: Identity,
-}
-
-/// The saved locals of one async block, as types: the state's fields past the upvars.
-pub struct StateRecipe<A: Allocator> {
-    /// Per saved local past the arguments, in local order.
-    pub saved: Vec<SavedLocal, A>,
-    /// Pairwise storage-conflict bit matrix over `saved` (`saved.len() * saved.len().div_ceil(64)`
-    /// words): row `i` holds bit `j` when `saved[i]` and `saved[j]` may be storage-live
-    /// simultaneously. Empty when `saved` is empty or exceeded the conflict matrix cap.
-    pub conflicts: Vec<u64, A>,
-    /// The number of suspensions (`.await`s) of the body: the tag holds `3 + points` values.
-    pub points: u32,
-}
+pub use blaze_body::state_recipe::{SavedLocal, StateRecipe};
 
 /// The recipe of `lowered` (blaze-flow-lower `lower_async`'s output over `body`), in `alloc`.
 /// Refused by name: the saved set past its bound (`Form::Bound`), a local with no type or
@@ -85,11 +64,14 @@ pub fn state_recipe<A: Allocator + Copy, B: Allocator + Clone>(body: &BodyView<'
         out.push(SavedLocal { ty, wrap, identity });
     }
     // One saved local per key (identity.rs): sorted keys, a neighbour equal is the second.
-    let mut keys: Vec<Identity, B> = Vec::with_capacity_in(out.len(), out.allocator().clone());
+    let mut keys: Vec<LocalKind, B> = Vec::with_capacity_in(out.len(), out.allocator().clone());
     keys.extend(out.iter().map(|s| s.identity));
     keys.sort_unstable();
     if let Some(w) = keys.windows(2).find(|w| w[0] == w[1]) {
-        let at = w[0].expr().map_or(range, |e| range_of(body, e));
+        let at = match w[0] {
+            LocalKind::Temp(e, _) => range_of(body, e),
+            _ => range,
+        };
         return Err(Refusal { form: Form::IdentityTwice, range: at });
     }
     let mut conflicts = Vec::with_capacity_in(plan.conflicts.len(), out.allocator().clone());

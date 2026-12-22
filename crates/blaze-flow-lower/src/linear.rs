@@ -79,7 +79,7 @@ use blaze_typeck::{BodyView, CaptureKind, Checked, ClosureKind, Def, Expr, ExprI
 use core::alloc::Allocator;
 use core::fmt::Write as _;
 
-use crate::identity::Identity;
+use blaze_body::LocalKind;
 use crate::{Facts, Form, Refusal};
 
 /// The two kinds of marked value, as bits.
@@ -298,14 +298,7 @@ impl From<blaze_query::Needed<blaze_borrow::HeadNeed>> for NotChecked {
     }
 }
 
-/// Where the check met an ADT it asked about ([`NotChecked::Fact`], rule 19).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MetAt {
-    /// At an expression, a pattern or a statement: its item-relative range.
-    Range { lo: u32, hi: u32 },
-    /// Laying out the place rows of local `local` (before any statement is walked).
-    Row { local: u32 },
-}
+pub use blaze_body_lower::facts::MetAt;
 
 /// A place row's type as the lowering named it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -977,7 +970,7 @@ struct DropWithFlowEnv<A: Allocator> {
 }
 
 impl<A: Allocator + Copy> DropWithFlowEnv<A> {
-    fn build(flow: &Flow<A>, identity: &[Identity], alloc: A) -> Option<Self> {
+    fn build(flow: &Flow<A>, identity: &[LocalKind], alloc: A) -> Option<Self> {
         let loan_facts = blaze_flow::loans::facts(flow, alloc).ok()?;
         let nb = flow.blocks.len();
         let n_locals = flow.locals as usize;
@@ -994,7 +987,7 @@ impl<A: Allocator + Copy> DropWithFlowEnv<A> {
             return Some(Self { loan_facts, live_in, reached, words });
         }
         // Entry block: all argument locals (`1..=flow.args`, including params renamed to
-        // `Identity::Binding(p)` without an explicit `StorageLive`) are lexically in scope at entry.
+        // `LocalKind::Binding(p)` without an explicit `StorageLive`) are lexically in scope at entry.
         let entry_b = flow.stmt_block.get(flow.entry().index()).copied().unwrap_or(Block(0)).index();
         if entry_b < nb {
             let arg_end = (flow.args as usize).min(n_locals.saturating_sub(1));
@@ -1002,7 +995,7 @@ impl<A: Allocator + Copy> DropWithFlowEnv<A> {
                 live_in[entry_b][l / 64] |= 1u64 << (l % 64);
             }
             for (l, id) in identity.iter().enumerate().take(n_locals) {
-                if matches!(id, Identity::Arg(_)) {
+                if matches!(id, LocalKind::Arg(_)) {
                     live_in[entry_b][l / 64] |= 1u64 << (l % 64);
                 }
             }
@@ -1313,7 +1306,7 @@ impl<'p, 'b, 'c, 't, 'l, A: Allocator + Copy, F: Facts> Pass<'p, 'b, 'c, 't, 'l,
             if pr.parent.is_some() {
                 continue;
             }
-            let Some(&crate::identity::Identity::Temp(e, crate::identity::Role::Result)) = lower.identity.get(pr.local.index()) else { continue };
+            let Some(&blaze_body::LocalKind::Temp(e, blaze_body::Role::Result)) = lower.identity.get(pr.local.index()) else { continue };
             if matches!(lower.body.exprs.get(e.ix()), Some(Expr::Await(_))) {
                 p.edges.push((Stmt(i as u32), 1, EdgeFact::Pending { at: on }));
             }
@@ -2227,7 +2220,7 @@ impl<'p, 'b, 'c, 't, 'l, A: Allocator + Copy, F: Facts> Pass<'p, 'b, 'c, 't, 'l,
         let is_return = matches!(self.flow.stmt(s).kind, StmtKind::Return);
         let is_arg_local = |loc: Local| {
             (loc.0 >= 1 && loc.0 <= self.flow.args)
-                || matches!(self.lower.identity.get(loc.index()), Some(Identity::Arg(_)))
+                || matches!(self.lower.identity.get(loc.index()), Some(LocalKind::Arg(_)))
         };
         let dropped_is_arg = is_arg_local(dropped_local);
 
@@ -2243,8 +2236,8 @@ impl<'p, 'b, 'c, 't, 'l, A: Allocator + Copy, F: Facts> Pass<'p, 'b, 'c, 't, 'l,
 
         let local_pat = |loc: Local| -> Option<PatId> {
             match self.lower.identity.get(loc.index()).copied() {
-                Some(Identity::Binding(pat)) => Some(pat),
-                Some(Identity::Arg(idx)) if idx >= 1 => {
+                Some(LocalKind::Binding(pat)) => Some(pat),
+                Some(LocalKind::Arg(idx)) if idx >= 1 => {
                     self.lower.body.params.get((idx - 1) as usize).copied()
                 }
                 _ => None,
@@ -2270,7 +2263,7 @@ impl<'p, 'b, 'c, 't, 'l, A: Allocator + Copy, F: Facts> Pass<'p, 'b, 'c, 't, 'l,
                 let Some(id) = self.lower.identity.get(l.index()).copied() else {
                     continue;
                 };
-                if !matches!(id, Identity::Arg(_) | Identity::Binding(_)) {
+                if !matches!(id, LocalKind::Arg(_) | LocalKind::Binding(_)) {
                     continue;
                 }
             }

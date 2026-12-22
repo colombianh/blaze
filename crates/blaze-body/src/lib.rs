@@ -23,6 +23,7 @@ pub mod body;
 pub mod build;
 pub mod code;
 pub mod kept;
+pub mod state_recipe;
 pub mod record;
 pub mod text;
 pub mod unified;

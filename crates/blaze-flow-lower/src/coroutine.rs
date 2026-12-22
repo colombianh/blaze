@@ -73,7 +73,7 @@ use core::alloc::Allocator;
 use blaze_flow::{BorrowKind, Flow, Local, Operand, Place, Proj, StmtKind};
 use blaze_typeck::{BodyView, CaptureKind, Checked, Expr, ExprId, ItemKey, Mutbl, PNode, PTy, PatId, PortableTys, Range};
 
-use crate::identity::{Identity, Role};
+use blaze_body::{LocalKind, Role};
 use crate::{At, AwaitUnrelated, BodyOut, External, Facts, Form, Lower, MOST_POSITIONS, Refusal, Region, Task, TyD, range_of};
 
 /// An async block's body lowered as its own flow.
@@ -89,7 +89,7 @@ pub struct LoweredAsync<A: Allocator + Copy> {
     pub local_wrap: Vec<Option<Mutbl>, A>,
     /// Per local of `flow`: what it stands for (identity.rs), the ONE table of identities the
     /// builder looks the locals it keeps across a suspension up in (ASYNC.md P8, async-P8-4).
-    pub identity: Vec<crate::identity::Identity, A>,
+    pub identity: Vec<blaze_body::LocalKind, A>,
     /// The block's item-relative range (what a refusal of [`interior`] names).
     pub range: Range,
     /// What each placeholder of `flow` stands for in the flow that makes the block (lane B14,
@@ -260,7 +260,7 @@ impl<A: Allocator + Copy> AsyncWitness<A> {
         &self.lowered.local_wrap
     }
     /// Per local, what it stands for ([`LoweredAsync::identity`]).
-    pub fn identity(&self) -> &[Identity] {
+    pub fn identity(&self) -> &[LocalKind] {
         &self.lowered.identity
     }
     /// Per suspension, in statement order, its `.await` ([`LoweredAsync::point_of`]).
@@ -358,14 +358,7 @@ pub(crate) fn interior_planted<A: Allocator + Copy>(
     interior_with(lowered, ck, block, out, plant == InteriorPlant::EveryLocal, alloc)
 }
 
-/// One element of an exact interior ([`interior_parts`]): a type of the block's record
-/// (`Checked::types`), behind a reference `&m` when `wrap` is `Some(m)` (a capture by reference,
-/// or a local the record does not type as itself: [`LoweredAsync::local_wrap`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct InteriorPart {
-    pub ty: PTy,
-    pub wrap: Option<Mutbl>,
-}
+pub use blaze_body_lower::facts::InteriorPart;
 
 /// The exact interior's elements, sorted by (record type, wrap) and deduplicated: the saved
 /// locals (`blaze_flow::suspend::saved`, the one rule of what a state stores) and the captures
@@ -622,7 +615,7 @@ impl<F: Facts, A: Allocator + Copy, R: crate::one_call::CallRule> Lower<'_, '_, 
                         if !self.set_pat_local(p, l.0) {
                             return self.refuse_pat(Form::Malformed, p);
                         }
-                        self.name_local(l, Identity::Binding(p));
+                        self.name_local(l, LocalKind::Binding(p));
                     }
                     _ => self.bind_pattern(p, crate::Val { at: At::Place(pl), ty })?,
                 }
@@ -682,7 +675,7 @@ impl<F: Facts, A: Allocator + Copy, R: crate::one_call::CallRule> Lower<'_, '_, 
         let ft = TyD::of(held);
         // Step 1: `fut = into_future(op)`.
         let fut = self.temp(ft, e)?;
-        self.name_local(fut, Identity::Temp(e, Role::Awaitee));
+        self.name_local(fut, LocalKind::Temp(e, Role::Awaitee));
         let fp = self.place_of(fut);
         // The awaited value's positions live while the future does: to the poll.
         if let Ok(w) = shadow {
@@ -708,12 +701,12 @@ impl<F: Facts, A: Allocator + Copy, R: crate::one_call::CallRule> Lower<'_, '_, 
         // Steps 3 and 4: pin, poll.
         self.b.start(head);
         let pin = self.new_local_with(TyD { wrap: Some(Mutbl::Mut), ty: held }, false, None, e)?;
-        self.name_local(pin, Identity::Temp(e, Role::Pin));
+        self.name_local(pin, LocalKind::Temp(e, Role::Pin));
         self.b.stmt(StmtKind::StorageLive(pin), span);
         self.borrow(fp, ft, BorrowKind::Mut, pin, e)?;
         let out = TyD::of(self.expr_ty(e)?);
         let r = self.new_local_with(out, false, None, e)?;
-        self.name_local(r, Identity::Temp(e, Role::Result));
+        self.name_local(r, LocalKind::Temp(e, Role::Result));
         self.b.stmt(StmtKind::StorageLive(r), span);
         let rp = self.place_of(r);
         let pp = self.place_of(pin);

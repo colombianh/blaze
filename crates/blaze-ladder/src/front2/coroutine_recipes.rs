@@ -10,7 +10,7 @@
 use std::alloc::Global;
 use std::vec::Vec;
 
-use blaze_flow_lower::state_recipe::StateRecipe;
+use blaze_body::state_recipe::StateRecipe;
 use blaze_flow_lower::{Refusal, lower_async_witness};
 use blaze_own::Alloc;
 use blaze_typeck as tc;

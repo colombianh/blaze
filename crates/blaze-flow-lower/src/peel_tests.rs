@@ -196,7 +196,7 @@ impl Facts for Peel {
     }
     fn field_param(&self, adt: ItemKey, variant: u32, field: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         match (|| {
-            match crate::fact_or_none::<FieldLead>(self.field_lead(adt, variant, field)) {
+            match crate::fact_or_none::<FieldLead, _>(self.field_lead(adt, variant, field)) {
                 Some(FieldLead::Param(p)) => Some(p),
                 _ => None,
             }

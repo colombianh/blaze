@@ -34,7 +34,8 @@
 //! unsizing site takes as the interior gap (blaze-typeck rules/coerce_interior.rs). Owed: the
 //! row says which it holds, so a plain auto goal resting on a superset `No` is the gap too.
 
-use blaze_flow_lower::{InteriorPart, Refusal, lower_async_witness};
+use blaze_body_lower::InteriorPart;
+use blaze_flow_lower::{Refusal, lower_async_witness};
 use blaze_own::{AVec, Alloc};
 use blaze_typeck as tc;
 

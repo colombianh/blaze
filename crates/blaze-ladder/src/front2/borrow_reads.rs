@@ -21,7 +21,10 @@
 //! filed by [`file_borrow_reads`] into the verdict of [`super::project::ProjectWorld::check_borrows`];
 //! a body whose types were not checked clean was not borrow checked and lists none.
 
-use blaze_flow_lower::{AdtFacts, BodyOut, CalleeFacts, FieldLead, FieldRegion, Region, RegionsUnread, SigLife, UnreadWhy, Variance};
+use blaze_body_lower::{AdtFacts, BodyOut, CalleeFacts, FieldLead, SigLife};
+use blaze_borrow::{FieldRegion, Variance};
+use blaze_typeck::regions::{Region};
+use blaze_typeck::region_facts::{RegionsUnread, UnreadWhy};
 use blaze_own::{AVec, Alloc};
 use blaze_typeck as tc;
 use blaze_typeck::StableHasher;
@@ -363,7 +366,7 @@ pub const IMPL_DETAIL: u64 = 6;
 /// projections selected it for (`names` sorted, deduplicated). Each is the head record's, or
 /// why it was not read. A lifetime-only edit of the impl then moves the reading body's list
 /// (rule 21); an edit of another impl moves nothing.
-pub fn impl_read(imp: u128, names: &[tc::Name], regions: &dyn blaze_flow_lower::RegionFacts) -> Read {
+pub fn impl_read(imp: u128, names: &[tc::Name], regions: &dyn blaze_typeck::region_facts::RegionFacts) -> Read {
     let mut h = StableHasher::new(HEAD_DOMAIN);
     h.tag(b'i');
     let key = tc::ItemKey(imp);
@@ -685,7 +688,7 @@ fn hash_clause_ty<'a>(
 }
 
 /// The row of what the borrow check read of item `item`'s region clauses and lifetime count.
-pub fn clauses_read(item: u128, regions: &dyn blaze_flow_lower::RegionFacts, tys: tc::PTys<'_>, alloc: Alloc<'_>) -> Read {
+pub fn clauses_read(item: u128, regions: &dyn blaze_typeck::region_facts::RegionFacts, tys: tc::PTys<'_>, alloc: Alloc<'_>) -> Read {
     let mut h = StableHasher::new(CLAUSES_DOMAIN);
     let key = tc::ItemKey(item);
     match regions.lifetime_params(key) {

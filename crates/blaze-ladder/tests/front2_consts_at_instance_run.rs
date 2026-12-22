@@ -325,6 +325,196 @@ pub extern \"C\" fn main() -> i32 {
 /// The negative twin: two constants that need each other, the length of an impl's associated
 /// type reached only at an instance. Rust refuses the program (E0391); blaze refuses the
 /// instance by a typed refusal naming the cycle (consts.rs `ConstFail::Cycle`), never a value.
+/// A const block returning a reference to a promoted temporary (`const { &Msg { .. } }`)
+/// evaluates at an instance: the reference's temporary is frozen into the constant's data,
+/// not left pointing at a dead local.
+#[test]
+fn promoted_temporary_in_const_block_run() {
+    let got = run("
+struct Msg {
+    kind: u8,
+    other: u16,
+}
+
+const fn read(msg: &'static Msg) -> usize {
+    msg.kind as usize
+}
+
+fn borrowed() -> usize {
+    const { read(const { &Msg { kind: 7, other: 0 } }) }
+}
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    borrowed() as i32
+}
+");
+    println!("PROMOTED TEMPORARY IN CONST BLOCK: {got:?}");
+    assert_eq!(got, Ok(7));
+}
+
+/// A nested inline `const { .. }` inside another const block evaluates at each instance:
+/// the inner block runs in the outer block's owner context (same owner's expression ids).
+#[test]
+fn nested_inline_const_in_const_block_runs_at_an_instance() {
+    let got = run("
+fn nested<T>() -> usize {
+    const { (const { size_of::<T>() }) + 1 }
+}
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    nested::<u64>() as i32
+}
+");
+    println!("NESTED INLINE CONST: {got:?}");
+    assert_eq!(got, Ok(9));
+}
+
+/// A fn item cast straight to a raw pointer (`f as *const ()`) lowers and evaluates in
+/// a const block (signals::install's `retired_at::<N> as *const ()`).
+#[test]
+fn fn_item_pointer_cast_in_const_block_runs() {
+    let got = run("
+fn target() {}
+
+fn casted() -> usize {
+    let _ = const { target as *const () };
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    casted() as i32
+}
+");
+    println!("FN ITEM POINTER CAST IN CONST: {got:?}");
+    assert_eq!(got, Ok(0));
+}
+
+/// An associated constant of a trait read through a qualified path inside a generic const
+/// fn (`<T as Entries>::TABLE`, as `Header::of::<T>` reads `<T as Entries>::TABLE` in
+/// blaze-own): the evaluator resolves the trait's constant to the selected impl's definition
+/// at the ground arguments, never evaluating the trait's bodiless declaration.
+#[test]
+fn qualified_trait_const_in_a_const_fn_body_evaluates() {
+    let got = run("
+trait Entries {
+    const TABLE: u8;
+}
+
+struct S;
+
+impl Entries for S {
+    const TABLE: u8 = 5;
+}
+
+const fn table<T: Entries>() -> u8 {
+    <T as Entries>::TABLE
+}
+
+const VALUE: u8 = table::<S>();
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    VALUE as i32
+}
+");
+    println!("QUALIFIED TRAIT CONST IN CONST FN: {got:?}");
+    assert_eq!(got, Ok(5));
+}
+
+/// A trait's associated constant read inside an inline `const { .. }` block of a trait's
+/// default method (`Self::INDEX` in core_simd's `Swizzle::swizzle`) and through a type
+/// parameter path in a generic fn (`V::ALIGN` in memchr): both select the impl's constant at
+/// the instance's ground arguments.
+#[test]
+fn trait_assoc_const_in_const_block_and_generic_path_runs_at_an_instance() {
+    let got = run("
+trait Sw {
+    const N: u8;
+    fn val() -> u8 {
+        const { Self::N }
+    }
+}
+
+struct S;
+
+impl Sw for S {
+    const N: u8 = 6;
+}
+
+trait V {
+    const ALIGN: usize;
+}
+
+struct V1;
+
+impl V for V1 {
+    const ALIGN: usize = 7;
+}
+
+fn use_generic<X: V>() -> usize {
+    X::ALIGN
+}
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    (S::val() as usize + use_generic::<V1>()) as i32
+}
+");
+    println!("TRAIT ASSOC CONST IN CONST BLOCK AND GENERIC PATH: {got:?}");
+    assert_eq!(got, Ok(13));
+}
+
+/// A newtype struct's constants used as match patterns (gimli's `DwAt(u16)` constants in
+/// addr2line): a single-scalar aggregate compared by its scalar bits, in a const fn
+/// evaluated at compile time and at run time.
+#[test]
+fn newtype_struct_const_patterns_evaluate_and_run() {
+    let got = run("
+struct Dw(u16);
+
+const A: Dw = Dw(1);
+const B: Dw = Dw(2);
+
+const fn pick(x: Dw) -> u8 {
+    match x {
+        A => 1,
+        B => 2,
+        _ => 3,
+    }
+}
+
+const V: u8 = pick(B);
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    (V + pick(A)) as i32
+}
+");
+    println!("NEWTYPE CONST PATTERN: {got:?}");
+    assert_eq!(got, Ok(3));
+}
+
+/// A negative integer literal cast to a raw pointer (libc's `MAP_FAILED = !0 as *mut c_void`):
+/// the integer converts to pointer width (sign-extending a signed source) into an 8-byte
+/// constant allocation, never copy 8 bytes from a 4-byte integer allocation.
+#[test]
+fn negative_integer_cast_to_pointer_evaluates() {
+    let got = run("
+const P: *mut u8 = !0 as *mut u8;
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    let _p = P;
+    0
+}
+");
+    println!("NEGATIVE INTEGER AS POINTER: {got:?}");
+    assert_eq!(got, Ok(0));
+}
+
 #[test]
 fn a_constant_cycle_at_an_instance_is_refused_naming_the_cycle() {
     let got = run("

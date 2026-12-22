@@ -292,7 +292,7 @@ fn check(main: String, cases: &[(&str, Expected)]) {
                 assert!(matches!(
                     v.refused,
                     Some(blaze_ladder::front2::borrows::BorrowRefused::Stricter(blaze_flow_lower::Refusal {
-                        form: blaze_flow_lower::Form::DropFactUnread { fact: blaze_flow_lower::DropFact::Strict, .. }, ..
+                        form: blaze_flow_lower::Form::DropFactUnread { fact: blaze_body_lower::DropFact::Strict, .. }, ..
                     }))
                 ), "{name}: {line}");
                 assert!(v.findings.is_empty(), "{name}: {line}");

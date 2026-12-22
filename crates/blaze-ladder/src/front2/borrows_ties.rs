@@ -28,7 +28,7 @@
 //! (`FactKind::BorrowHead`, detail [`DETAIL`], keyed by the fn), and each trait's lifetime
 //! count one more (detail [`TRAIT_DETAIL`], keyed by the trait).
 
-use blaze_flow_lower::{Tie, Ties};
+use blaze_body_lower::{Tie, Ties};
 use blaze_own::{AVec, Alloc};
 use blaze_typeck as tc;
 use blaze_typeck::StableHasher;

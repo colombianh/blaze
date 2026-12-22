@@ -22,7 +22,7 @@
 
 use core::alloc::Allocator;
 
-use blaze_flow_lower::identity::Identity;
+use blaze_body::LocalKind;
 use blaze_lir::Ty;
 use blaze_own::{Alloc, Vec};
 
@@ -77,7 +77,7 @@ pub struct Laid<A: Allocator> {
 /// (state_recipe.rs refuses a saved identity twice).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct StateName {
-    pub identity: Identity,
+    pub identity: LocalKind,
     pub offset: u32,
     pub size: u32,
     pub flag: Option<u32>,
@@ -133,7 +133,7 @@ impl<'a> StateNames<'a> {
     }
 
     /// The saved local of identity `id`, if the flow saves one.
-    pub fn get(self, id: Identity) -> Option<StateName> {
+    pub fn get(self, id: LocalKind) -> Option<StateName> {
         self.rows.binary_search_by_key(&id, |r| r.identity).ok().map(|i| self.rows[i])
     }
 }

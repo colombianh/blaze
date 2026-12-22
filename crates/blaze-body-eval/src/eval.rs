@@ -1410,7 +1410,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
 
     fn resolve(&mut self, item: ItemKey, args: List) -> R<'a, (ItemKey, List)> {
         eval_fact(self.world.resolve(item, args, &mut *self.ground, self.alloc))?
-            .ok_or(Stop::from(unsupported("a trait method no impl answers at the frame's arguments")))
+            .ok_or_else(|| Stop::from(Refusal::Missing { what: "impl for an associated item", item }))
     }
 
     fn drop_place(&mut self, place: Place, target: Block) -> R<'a, ()> {
@@ -1430,24 +1430,45 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         }
     }
 
-    /// Freezes a sub-body's `_0` allocation into an immutable `Origin::Data` allocation, zeroing
-    /// unwritten padding and verifying that no pointer dangles into a dead local of `f`.
+    /// Freezes a sub-body's `_0` allocation into immutable `Origin::Data` allocations, zeroing
+    /// unwritten padding and copying every Data/Local allocation it reaches (temporary locals are
+    /// `Origin::Data`: a promoted `const { &T { .. } }` points at one). A pointer into a dead
+    /// allocation still dangles and is refused by `Memory::bytes`.
     fn freeze_sub_result(&mut self, r0: AllocId) -> R<'a, AllocId> {
-        let align = self.effective_align_log2(r0)?;
-        let mut bytes: Vec<u8, Alloc<'a>> = Vec::new_in(self.alloc);
-        bytes.extend_from_slice(self.mem.bytes(r0)?);
-        self.mem.zero_unwritten(r0, &mut bytes);
-        let mut relocs: Vec<(u64, AllocId), Alloc<'a>> = Vec::new_in(self.alloc);
-        for &(off, to) in self.mem.relocs(r0)? {
-            if matches!(self.mem.get(to)?.origin, Origin::Local) {
-                return Err(Refusal::Dangling.into());
+        let mut copy: Vec<AllocId, Alloc<'a>> = Vec::new_in(self.alloc);
+        copy.push(r0);
+        let mut i = 0;
+        while i < copy.len() {
+            let id = copy[i];
+            i += 1;
+            for &(_, to) in self.mem.relocs(id)? {
+                if matches!(self.mem.get(to)?.origin, Origin::Data | Origin::Local) && !copy.iter().any(|&x| x == to) {
+                    copy.push(to);
+                }
             }
-            relocs.push((off, to));
         }
-        let len = u64::try_from(bytes.len()).map_err(|_| malformed("allocation length overflow"))?;
-        let data_id = self.mem.allocate(len, align, false, Origin::Data)?;
-        self.mem.fill(data_id, &bytes, &relocs)?;
-        Ok(data_id)
+        let mut new_ids: Vec<AllocId, Alloc<'a>> = Vec::with_capacity_in(copy.len(), self.alloc);
+        for &old in copy.iter() {
+            let align = self.effective_align_log2(old)?;
+            let len = u64::try_from(self.mem.bytes(old)?.len()).map_err(|_| malformed("allocation length overflow"))?;
+            let id = self.mem.allocate(len, align, false, Origin::Data)?;
+            new_ids.push(id);
+        }
+        for (k, &old) in copy.iter().enumerate() {
+            let mut bytes: Vec<u8, Alloc<'a>> = Vec::new_in(self.alloc);
+            bytes.extend_from_slice(self.mem.bytes(old)?);
+            self.mem.zero_unwritten(old, &mut bytes);
+            let mut relocs: Vec<(u64, AllocId), Alloc<'a>> = Vec::new_in(self.alloc);
+            for &(off, to) in self.mem.relocs(old)? {
+                let target = match copy.iter().position(|&x| x == to) {
+                    Some(j) => new_ids[j],
+                    None => to,
+                };
+                relocs.push((off, target));
+            }
+            self.mem.fill(new_ids[k], &bytes, &relocs)?;
+        }
+        Ok(new_ids[0])
     }
 
     /// `return`: the callee's `_0` to the caller's destination, its locals released; the
@@ -1782,6 +1803,7 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
             }
             ConstKind::Item { key, args } => {
                 let args = self.ground_list(args)?;
+                let (key, args) = self.resolve(key, args)?;
                 Src::At(Pointer { alloc: self.load_const(key, args)?, offset: 0 })
             }
             ConstKind::Promoted(id) => {
@@ -2762,10 +2784,23 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
                 | CastKind::MutToConstPointer
                 | CastKind::UnsafeFnPointer
                 | CastKind::FnPtrToPtr
-                | CastKind::ArrayToPointer
-                | CastKind::FromExposedAddr => {
+                | CastKind::ArrayToPointer => {
                     let size = self.size(d.ty)?;
                     self.copy_out(o, d.ptr, size)?;
+                }
+                CastKind::FromExposedAddr => {
+                    // An integer cast to a pointer: convert to pointer width, sign-extending a
+                    // signed source (libc's `!0 as *mut c_void` is i32 -1 -> all ones).
+                    let from_bits = u32::try_from(self.size(o.ty)?.checked_mul(8).ok_or(Stop::from(malformed("a cast's source width overflow")))?)
+                        .map_err(|_| malformed("a cast's source wider than 32 bits"))?;
+                    let x = self.read(o)?;
+                    let x = self.uint(x)?;
+                    let wide: u128 = if matches!(from, PNode::Int(_)) { arith::sext(x, from_bits) as u128 } else { x };
+                    let to_bytes = self.size(d.ty)?;
+                    let to_bits = u32::try_from(to_bytes.checked_mul(8).ok_or(Stop::from(malformed("a cast's target width overflow")))?)
+                        .map_err(|_| malformed("a cast's target wider than 32 bits"))?;
+                    let masked = if to_bits >= 128 { wide } else { wide & ((1u128 << to_bits) - 1) };
+                    self.mem_write(d.ptr, to_bytes, Scalar::Int(masked))?;
                 }
                 CastKind::ExposeAddr => {
                     let v = self.read(o)?;
@@ -2914,6 +2949,23 @@ impl<'w, 'g, 't, 'a, W: BodyWorld, L: Layout> Machine<'w, 'g, 't, 'a, W, L> {
         self.release(b);
         let y = y?;
         let (na, nb) = (self.node(a.ty)?, self.node(b.ty)?);
+        // A scalar-layout aggregate compared with a constant pattern (gimli's `DwAt(u16)`):
+        // one scalar read as its bits, equality by those bits.
+        let plain_scalar = |n: PNode| matches!(n, PNode::Int(_) | PNode::Uint(_) | PNode::Bool | PNode::Char | PNode::Float(_));
+        if matches!(op, BinOp::Eq | BinOp::Ne)
+            && !plain_scalar(na)
+            && !plain_scalar(nb)
+            && let (Scalar::Int(x), Scalar::Int(y)) = (x, y)
+        {
+            let size = self.size(a.ty)?;
+            if size <= 16 {
+                let bits = size * 8;
+                let mask = if bits >= 128 { u128::MAX } else if bits == 0 { 0 } else { (1u128 << bits) - 1 };
+                let eq = (x & mask) == (y & mask);
+                return Ok((Scalar::Int(u128::from(eq == (op == BinOp::Eq))), false));
+            }
+            return Err(unsupported("an equality test on an aggregate larger than 16 bytes").into());
+        }
         match (x, y) {
             (Scalar::Int(x), Scalar::Int(y)) => self.arith(op, na, nb, x, y, checked),
             (Scalar::Ptr(p), Scalar::Int(n)) if op == BinOp::Offset => {

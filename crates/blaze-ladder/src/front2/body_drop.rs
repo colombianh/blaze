@@ -376,18 +376,18 @@ impl<'a, P: crate::seam::FrontEnd> FlowDropFacts<'a, P> {
             }
             PNode::Array(elem, _) | PNode::Slice(elem) => self.classify_needs_drop(elem, depth + 1),
             PNode::Adt(k, args) => {
-                if self.program.lang_item(blaze_typeck::LangItem::ManuallyDrop).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k) {
+                if self.program.lang_item(blaze_typeck::LangItem::ManuallyDrop).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k) {
                     return NeedsDrop::No;
                 }
-                if self.program.lang_item(blaze_typeck::LangItem::OwnedBox).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)) == Some(k) {
+                if self.program.lang_item(blaze_typeck::LangItem::OwnedBox).ok().and_then(|a| blaze_query::fact_or_none(a)) == Some(k) {
                     return NeedsDrop::Yes;
                 }
-                if let Some((drop_trait, _)) =blaze_flow_lower::fact_or_none( self.program.drop_trait()) {
-                    if self.program.adt_drop_impl(0, drop_trait, k, self.alloc).ok().and_then(|a| blaze_flow_lower::fact_or_none(a)).is_some() {
+                if let Some((drop_trait, _)) =blaze_query::fact_or_none( self.program.drop_trait()) {
+                    if self.program.adt_drop_impl(0, drop_trait, k, self.alloc).ok().and_then(|a| blaze_query::fact_or_none(a)).is_some() {
                         return NeedsDrop::Yes;
                     }
                 }
-                let Some(info) =blaze_flow_lower::fact_or_none( self.program.adt(k)) else { return NeedsDrop::Yes };
+                let Some(info) =blaze_query::fact_or_none( self.program.adt(k)) else { return NeedsDrop::Yes };
                 if matches!(info.kind, blaze_typeck::AdtKind::Union) {
                     return NeedsDrop::No;
                 }

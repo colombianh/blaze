@@ -233,7 +233,6 @@ pub mod tls;
 pub mod type_name;
 pub mod vtable;
 mod panic_const;
-mod walk;
 
 #[cfg(test)]
 mod tests;
@@ -255,7 +254,6 @@ pub use coroutine::{
     CoroutineFacts, CoroutineOf, DO_STATUS_ASK, DO_STATUS_DONE, DoMachineError, StateShape,
     coroutine_facts, coroutine_of, coroutines_in, has_do_exprs, identity as coroutine_identity,
 };
-pub use walk::coroutine::{build_do_machine_body, split_do_machine_body, split_do_machine_body_bounded};
 pub use coroutine_niche::{NicheRefused, StateNiche, niche_of, row_niche};
 
 /// The instance being built: its generic arguments, types of `ground`, the program's one table
@@ -278,7 +276,7 @@ pub struct Subst<'g, 't> {
 /// D225: the query-answer vocabulary, re-exported for `Adts` implementors and callers in
 /// crates that sit on `blaze-build` (their signatures name these exact types).
 pub use blaze_query::fact_or_none;
-pub use blaze_flow_lower::HeadNeed;
+pub use blaze_borrow::HeadNeed;
 pub use blaze_query::Answer;
 
 /// An [`Adts`] answer read on a `Result<_, BuildError>` path (D225): absence is `Ok(None)`,
@@ -299,28 +297,28 @@ pub fn fact_or_error<T>(answer: blaze_query::Answer<T, HeadNeed>) -> Result<Opti
 
 #[blaze::query]
 pub trait Adts {
-    fn adt(&self, key: ItemKey) -> blaze_query::Answer<Adt<'_>, blaze_flow_lower::HeadNeed>;
+    fn adt(&self, key: ItemKey) -> blaze_query::Answer<Adt<'_>, HeadNeed>;
 
     /// The fn whose head made the opaque type `opaque` (an `impl Trait` in its return type, an
     /// `async fn`'s future; for a type alias's, the alias) and the opaque's index among its
     /// owner's: what names the question of its hidden type in a code entry's read list, so a
     /// verifier makes that head, by name, before it asks (blaze-ladder code_reads.rs
     /// `ReadKind::OpaqueHidden`). Defaults to none: a world with no opaques.
-    fn opaque_of(&self, opaque: ItemKey) -> blaze_query::Answer<(ItemKey, u32), blaze_flow_lower::HeadNeed> {
+    fn opaque_of(&self, opaque: ItemKey) -> blaze_query::Answer<(ItemKey, u32), HeadNeed> {
         let _ = opaque;
         blaze_query::Answer::absent()
     }
 
     /// The value of integer literal `expr` of the body of `owner`, as written (unsigned; a
     /// negative literal is a `Unary { op: Neg }` of it).
-    fn int_lit(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<u128, blaze_flow_lower::HeadNeed> {
+    fn int_lit(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<u128, HeadNeed> {
         let _ = (owner, expr);
         blaze_query::Answer::absent()
     }
 
     /// The magnitude of integer literal pattern `pat` (`Pat::Lit` or `Pat::NegLit`) of the body
     /// of `owner`; the build negates a `NegLit`.
-    fn int_pat(&self, owner: ItemKey, pat: PatId) -> blaze_query::Answer<u128, blaze_flow_lower::HeadNeed> {
+    fn int_pat(&self, owner: ItemKey, pat: PatId) -> blaze_query::Answer<u128, HeadNeed> {
         let _ = (owner, pat);
         blaze_query::Answer::absent()
     }
@@ -328,14 +326,14 @@ pub trait Adts {
     /// The bits of float literal pattern `pat` (`Pat::Lit` or `Pat::NegLit` of `Lit::Float`)
     /// of the body of `owner` at its type (an `f32`'s in the low 32), as [`Adts::float_lit`]
     /// gives an expression's; the magnitude: the build flips the sign of a `NegLit`.
-    fn float_pat(&self, owner: ItemKey, pat: PatId) -> blaze_query::Answer<u128, blaze_flow_lower::HeadNeed> {
+    fn float_pat(&self, owner: ItemKey, pat: PatId) -> blaze_query::Answer<u128, HeadNeed> {
         let _ = (owner, pat);
         blaze_query::Answer::absent()
     }
 
     /// The bytes of string or byte string literal pattern `pat` (`Pat::Lit(Lit::Str)`, `Pat::Lit(
     /// Lit::ByteStr(_))`) of the body of `owner`, unescaped.
-    fn str_pat(&self, owner: ItemKey, pat: PatId) -> blaze_query::Answer<&[u8], blaze_flow_lower::HeadNeed> {
+    fn str_pat(&self, owner: ItemKey, pat: PatId) -> blaze_query::Answer<&[u8], HeadNeed> {
         let _ = (owner, pat);
         blaze_query::Answer::absent()
     }
@@ -343,21 +341,21 @@ pub trait Adts {
     /// The bits of float literal `expr` of the body of `owner` at its type (an `f32`'s in the
     /// low 32), the literal's text rounded to the nearest value of the type (the Reference,
     /// "Floating-point literal expressions").
-    fn float_lit(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<u128, blaze_flow_lower::HeadNeed> {
+    fn float_lit(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<u128, HeadNeed> {
         let _ = (owner, expr);
         blaze_query::Answer::absent()
     }
 
     /// The bytes of byte string literal `expr` of the body of `owner` (of a C string literal,
     /// its bytes without the nul).
-    fn byte_str(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<&[u8], blaze_flow_lower::HeadNeed> {
+    fn byte_str(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<&[u8], HeadNeed> {
         let _ = (owner, expr);
         blaze_query::Answer::absent()
     }
 
     /// The fn item of lang item `name` (`panic_bounds_check`, `drop_in_place`), if the program
     /// declares it. The build refuses a use of an absent one with [`BuildError::NoLangFn`].
-    fn lang_fn(&self, name: &str) -> blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed> {
+    fn lang_fn(&self, name: &str) -> blaze_query::Answer<ItemKey, HeadNeed> {
         let _ = name;
         blaze_query::Answer::absent()
     }
@@ -365,7 +363,7 @@ pub trait Adts {
     /// The names a type is printed with (type_name.rs): the paths of items, for the messages
     /// of the validity assertions (walk/validity.rs). `None`, the default: such a message is
     /// refused by name ([`BuildError::Intrinsic`]), never printed without its paths.
-    fn type_names(&self) -> blaze_query::Answer<&dyn type_name::TypeNames, blaze_flow_lower::HeadNeed> {
+    fn type_names(&self) -> blaze_query::Answer<&dyn type_name::TypeNames, HeadNeed> {
         blaze_query::Answer::absent()
     }
 
@@ -381,7 +379,7 @@ pub trait Adts {
     /// in "-unwind"), or it is `#[rustc_nounwind]`. `None`: not said; then a Rust body unwinds
     /// and an `extern` body built under [`Panic::Unwind`] is refused by name, because
     /// [`Abi::C`] stands for both "C" and "C-unwind".
-    fn nounwind(&self, owner: ItemKey) -> blaze_query::Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn nounwind(&self, owner: ItemKey) -> blaze_query::Answer<bool, HeadNeed> {
         let _ = owner;
         blaze_query::Answer::absent()
     }
@@ -412,7 +410,7 @@ pub trait Adts {
     /// closure's body is the instance of its kind's at `[closure, (args..)]`, and a direct call
     /// of a closure calls it (codegen.md, "Closures and the Fn traits"). With no answer the
     /// call is refused with [`BuildError::NoLangFn`] naming `call`, `call_mut` or `call_once`.
-    fn fn_trait_method(&self, which: FnTrait) -> blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed> {
+    fn fn_trait_method(&self, which: FnTrait) -> blaze_query::Answer<ItemKey, HeadNeed> {
         let _ = which;
         blaze_query::Answer::absent()
     }
@@ -422,7 +420,7 @@ pub trait Adts {
     /// `[the held future's type]`, and a coroutine's split `poll` function is that instance at
     /// `[the coroutine]` (coroutine.rs; [`coroutine_of`] reads the identity from the type). With
     /// no answer an `.await` is refused with [`BuildError::NoLangFn`] naming `poll`.
-    fn future_poll(&self) -> blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed> {
+    fn future_poll(&self) -> blaze_query::Answer<ItemKey, HeadNeed> {
         blaze_query::Answer::absent()
     }
 
@@ -430,7 +428,7 @@ pub trait Adts {
     /// the `IntoFuture` trait, the `Poll` enum with its two variants, the `Pin` struct, and
     /// the item a coroutine's resume fn is named by). With no answer an async block's body
     /// and an `.await` are refused with [`BuildError::NoLangFn`] naming this method.
-    fn async_items(&self) -> blaze_query::Answer<AsyncItems, blaze_flow_lower::HeadNeed> {
+    fn async_items(&self) -> blaze_query::Answer<AsyncItems, HeadNeed> {
         blaze_query::Answer::absent()
     }
 
@@ -438,7 +436,7 @@ pub trait Adts {
     /// which a call at `[Self]` runs as `Self`'s impl's, as with [`Adts::drop_impl`]'s fn. An
     /// overloaded dereference with no answer is refused with [`BuildError::NoLangFn`] naming
     /// `deref` or `deref_mut`.
-    fn deref_fn(&self, mutbl: Mutbl) -> blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed> {
+    fn deref_fn(&self, mutbl: Mutbl) -> blaze_query::Answer<ItemKey, HeadNeed> {
         let _ = mutbl;
         blaze_query::Answer::absent()
     }
@@ -447,7 +445,7 @@ pub trait Adts {
     /// which a call at `[Self, Idx]` runs as `Self`'s impl's, as with [`Adts::deref_fn`]. An
     /// overloaded index (walk/index.rs) with no answer is refused with [`BuildError::NoLangFn`]
     /// naming `index`.
-    fn index_fn(&self, mutbl: Mutbl) -> blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed> {
+    fn index_fn(&self, mutbl: Mutbl) -> blaze_query::Answer<ItemKey, HeadNeed> {
         let _ = mutbl;
         blaze_query::Answer::absent()
     }
@@ -456,7 +454,7 @@ pub trait Adts {
     /// whose field is never dropped (so a `ManuallyDrop<T>` needs drop only by its own impl,
     /// which core gives it none of); with no answer, a `ManuallyDrop<T>` counts as needing
     /// drop when `T` does, which drops what the program meant to keep.
-    fn lang_adt(&self, item: LangItem) -> blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed> {
+    fn lang_adt(&self, item: LangItem) -> blaze_query::Answer<ItemKey, HeadNeed> {
         let _ = item;
         blaze_query::Answer::absent()
     }
@@ -465,7 +463,7 @@ pub trait Adts {
         /// its supertraits and its methods in declaration order, whether each method has a slot,
     /// and the shape hash every table's key covers. With no answer, a vtable of `t` (or of a
     /// trait below it) is refused by name ([`vtable::VtableError::NoTrait`]).
-    fn object_trait(&self, t: ItemKey) -> blaze_query::Answer<vtable::ObjectTrait<'_>, blaze_flow_lower::HeadNeed> {
+    fn object_trait(&self, t: ItemKey) -> blaze_query::Answer<vtable::ObjectTrait<'_>, HeadNeed> {
         let _ = t;
         blaze_query::Answer::absent()
     }
@@ -474,7 +472,7 @@ pub trait Adts {
     /// `drop` fn, which a call at `[ty]` runs as the impl's. Asked once per aggregate laid out,
     /// to know whether it needs drop (the module doc's "Drops"). No default: a world that
     /// answers nothing would leak every value silently.
-    fn drop_impl(&self, ty: PTy, ground: &mut PortableTys<'_>) -> Result<blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed>, BuildError>;
+    fn drop_impl(&self, ty: PTy, ground: &mut PortableTys<'_>) -> Result<blaze_query::Answer<ItemKey, HeadNeed>, BuildError>;
 
     /// The ABI a call of fn item `item` is made with, asked of every fn built or called; no
     /// answer is refused with [`BuildError::NoAbi`]. For a fn with a body, its own. For a
@@ -483,7 +481,7 @@ pub trait Adts {
     /// lowers the call from this answer and the caller's argument types, and the instance the
     /// call resolves to is built from its own, so the two must agree (an `Alignment`, a Rust
     /// aggregate, crosses a "Rust" call by address and a "C" call as its `usize`).
-    fn abi(&self, item: ItemKey) -> blaze_query::Answer<Abi, blaze_flow_lower::HeadNeed> {
+    fn abi(&self, item: ItemKey) -> blaze_query::Answer<Abi, HeadNeed> {
         let _ = item;
         blaze_query::Answer::absent()
     }
@@ -493,7 +491,7 @@ pub trait Adts {
     /// (walk/c_variadic.rs). `None`: not variadic. The checker refuses more arguments than
     /// declared to any other fn (E0061), so a world that does not know `...` (the default)
     /// never sees such a call checked.
-    fn c_variadic(&self, item: ItemKey) -> blaze_query::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn c_variadic(&self, item: ItemKey) -> blaze_query::Answer<u32, HeadNeed> {
         let _ = item;
         blaze_query::Answer::absent()
     }
@@ -510,7 +508,7 @@ pub trait Adts {
     }
 
     /// The text of string literal `expr` of the body of `owner` (its escapes processed).
-    fn str_lit(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<&str, blaze_flow_lower::HeadNeed> {
+    fn str_lit(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<&str, HeadNeed> {
         let _ = (owner, expr);
         blaze_query::Answer::absent()
     }
@@ -518,7 +516,7 @@ pub trait Adts {
     /// Whether fn item `item` is a compiler intrinsic (`#[rustc_intrinsic]`, no body), and
     /// which. A call of one is built in place, never as a call. The hook the build-support lane
     /// fills; the walk builds those it names in [`Intrinsic`].
-    fn intrinsic(&self, item: ItemKey) -> blaze_query::Answer<Intrinsic, blaze_flow_lower::HeadNeed> {
+    fn intrinsic(&self, item: ItemKey) -> blaze_query::Answer<Intrinsic, HeadNeed> {
         let _ = item;
         blaze_query::Answer::absent()
     }
@@ -532,7 +530,7 @@ pub trait Adts {
     /// Whether item `item`, named by a path, is a `static`, and which kind. A path to one is a
     /// place (module doc, "Statics"). Defaults to none: a front that refuses `static` items
     /// answers none.
-    fn static_item(&self, item: ItemKey) -> blaze_query::Answer<StaticItem, blaze_flow_lower::HeadNeed> {
+    fn static_item(&self, item: ItemKey) -> blaze_query::Answer<StaticItem, HeadNeed> {
         let _ = item;
         blaze_query::Answer::absent()
     }
@@ -543,7 +541,7 @@ pub trait Adts {
     /// refused with [`BuildError::NoConstValue`]. `args` are the path's recorded arguments
     /// (blaze-typeck `Checked::const_args_of`) grounded at the instance: `[Self, trait args..]`
     /// for a trait's constant, the impl's for an inherent impl's, empty for a free `const`.
-    fn const_value(&self, item: ItemKey, args: &[PTy]) -> blaze_query::Answer<&data::DataRecord<Global>, blaze_flow_lower::HeadNeed> {
+    fn const_value(&self, item: ItemKey, args: &[PTy]) -> blaze_query::Answer<&data::DataRecord<Global>, HeadNeed> {
         let _ = (item, args);
         blaze_query::Answer::absent()
     }
@@ -555,7 +553,7 @@ pub trait Adts {
     /// time with the enclosing generic parameters in scope, so each instance has its own value.
     /// No answer is refused with [`BuildError::NoConstBlockValue`]; the block's code is never
     /// built in its place.
-    fn const_block_value(&self, owner: ItemKey, block: ExprId, args: &[PTy]) -> blaze_query::Answer<&data::DataRecord<Global>, blaze_flow_lower::HeadNeed> {
+    fn const_block_value(&self, owner: ItemKey, block: ExprId, args: &[PTy]) -> blaze_query::Answer<&data::DataRecord<Global>, HeadNeed> {
         let _ = (owner, block, args);
         blaze_query::Answer::absent()
     }
@@ -565,7 +563,7 @@ pub trait Adts {
     /// of `expr`, read like a const block's (walk/promote.rs). The Reference, "Constant
     /// promotion": the expression "can be evaluated at compile-time". No answer is refused with
     /// [`BuildError::NoPromotedValue`]; the operand is never built as a frame temporary.
-    fn promoted_value(&self, owner: ItemKey, borrow: ExprId, args: &[PTy]) -> blaze_query::Answer<&data::DataRecord<Global>, blaze_flow_lower::HeadNeed> {
+    fn promoted_value(&self, owner: ItemKey, borrow: ExprId, args: &[PTy]) -> blaze_query::Answer<&data::DataRecord<Global>, HeadNeed> {
         let _ = (owner, borrow, args);
         blaze_query::Answer::absent()
     }
@@ -574,17 +572,17 @@ pub trait Adts {
     /// the allocator it chooses: what the walk asks. Until every world answers here, the default
     /// reads the old method's answer; when the last is ported the old method goes and this
     /// default answers none (tools/switches.txt).
-    fn const_record(&self, item: ItemKey, args: &[PTy]) -> blaze_query::Answer<&dyn data::DataRead, blaze_flow_lower::HeadNeed> {
+    fn const_record(&self, item: ItemKey, args: &[PTy]) -> blaze_query::Answer<&dyn data::DataRead, HeadNeed> {
         self.const_value(item, args).and_then(|r| blaze_query::Answer::have(r as &dyn data::DataRead))
     }
 
     /// [`Adts::const_block_value`] read through [`data::DataRead`], as [`Adts::const_record`].
-    fn const_block_record(&self, owner: ItemKey, block: ExprId, args: &[PTy]) -> blaze_query::Answer<&dyn data::DataRead, blaze_flow_lower::HeadNeed> {
+    fn const_block_record(&self, owner: ItemKey, block: ExprId, args: &[PTy]) -> blaze_query::Answer<&dyn data::DataRead, HeadNeed> {
         self.const_block_value(owner, block, args).and_then(|r| blaze_query::Answer::have(r as &dyn data::DataRead))
     }
 
     /// [`Adts::promoted_value`] read through [`data::DataRead`], as [`Adts::const_record`].
-    fn promoted_record(&self, owner: ItemKey, borrow: ExprId, args: &[PTy]) -> blaze_query::Answer<&dyn data::DataRead, blaze_flow_lower::HeadNeed> {
+    fn promoted_record(&self, owner: ItemKey, borrow: ExprId, args: &[PTy]) -> blaze_query::Answer<&dyn data::DataRead, HeadNeed> {
         self.promoted_value(owner, borrow, args).and_then(|r| blaze_query::Answer::have(r as &dyn data::DataRead))
     }
 
@@ -598,7 +596,7 @@ pub trait Adts {
     /// [`BuildError::NoConstFnInstance`]. An evaluator's record names the instance of each of
     /// its fn words (blaze-consteval `ConstRecord::fns`): a world answers from that, never by
     /// searching its fns for one whose key matches.
-    fn const_fn_instance(&self, key: InstanceKey, ground: &mut PortableTys<'_>) -> blaze_query::Answer<Instance, blaze_flow_lower::HeadNeed> {
+    fn const_fn_instance(&self, key: InstanceKey, ground: &mut PortableTys<'_>) -> blaze_query::Answer<Instance, HeadNeed> {
         let _ = (key, ground);
         blaze_query::Answer::absent()
     }
@@ -608,7 +606,7 @@ pub trait Adts {
     /// [`Adts::promoted_value`] answer: `const X: &dyn Tr = &S;`), its types interned in `ground`.
     /// No answer is refused with [`BuildError::NoConstVtable`]. An evaluator's record names the
     /// table of each of its vtable words (blaze-consteval `ConstRecord::vtables`).
-    fn const_vtable_ref(&self, key: vtable::VtableKey, ground: &mut PortableTys<'_>) -> blaze_query::Answer<vtable::VtableRef, blaze_flow_lower::HeadNeed> {
+    fn const_vtable_ref(&self, key: vtable::VtableKey, ground: &mut PortableTys<'_>) -> blaze_query::Answer<vtable::VtableRef, HeadNeed> {
         let _ = (key, ground);
         blaze_query::Answer::absent()
     }
@@ -617,7 +615,7 @@ pub trait Adts {
     /// texts (escapes and `{{`/`}}` processed) and placeholders in order, one placeholder per
     /// row of the expression's `fmt_uses` that is not a count (walk/fmt.rs). The checker's
     /// body form keeps the uses but not the template. No answer refuses the expression by name.
-    fn format_template(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<&[FmtPiece<'_>], blaze_flow_lower::HeadNeed> {
+    fn format_template(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<&[FmtPiece<'_>], HeadNeed> {
         let _ = (owner, expr);
         blaze_query::Answer::absent()
     }
@@ -626,14 +624,14 @@ pub trait Adts {
     /// (`Argument::new_display` for `Display`, `new_debug` for `Debug`, ...; walk/fmt.rs quotes
     /// them), a fn generic over the argument's type `T` alone. No answer is refused with
     /// [`BuildError::NoLangFn`] naming the constructor.
-    fn fmt_argument_new(&self, trait_: FmtTrait) -> blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed> {
+    fn fmt_argument_new(&self, trait_: FmtTrait) -> blaze_query::Answer<ItemKey, HeadNeed> {
         let _ = trait_;
         blaze_query::Answer::absent()
     }
 
     /// The struct `core::fmt::rt::Argument` (lang `format_argument`). No answer is refused
     /// with [`BuildError::NoLangFn`] naming `format_argument`.
-    fn fmt_argument_adt(&self) -> blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed> {
+    fn fmt_argument_adt(&self) -> blaze_query::Answer<ItemKey, HeadNeed> {
         blaze_query::Answer::absent()
     }
 
@@ -647,7 +645,7 @@ pub trait Adts {
     /// caller ask this one question and agree. `None`: not said; then no location is passed,
     /// and a `caller_location` or a forwarded location that depends on the answer is refused
     /// by name ([`BuildError::TrackCaller`]), never given a wrong place.
-    fn track_caller(&self, instance: Instance, ground: &mut PortableTys<'_>) -> Result<blaze_query::Answer<bool, blaze_flow_lower::HeadNeed>, BuildError> {
+    fn track_caller(&self, instance: Instance, ground: &mut PortableTys<'_>) -> Result<blaze_query::Answer<bool, HeadNeed>, BuildError> {
         let _ = (instance, ground);
         Ok(blaze_query::Answer::absent())
     }
@@ -697,13 +695,13 @@ pub trait Adts {
     /// an item whose file has no shown path (a toolchain crate's, an expansion's) still has
     /// one; the report places it by the item (blaze-cli run_fault.rs). By default the offset of
     /// [`Adts::caller_site`]'s answer.
-    fn expr_site(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn expr_site(&self, owner: ItemKey, expr: ExprId) -> blaze_query::Answer<u32, HeadNeed> {
         match self.caller_site(owner, expr) { Ok(site) => blaze_query::Answer::have(site.offset), Err(_) => blaze_query::Answer::absent() }
     }
 
     /// The struct `core::panic::Location` (lang `panic_location`), the hidden parameter's
     /// pointee. No answer is refused with [`BuildError::NoLangFn`] naming `panic_location`.
-    fn location_adt(&self) -> blaze_query::Answer<ItemKey, blaze_flow_lower::HeadNeed> {
+    fn location_adt(&self) -> blaze_query::Answer<ItemKey, HeadNeed> {
         blaze_query::Answer::absent()
     }
 
@@ -1156,11 +1154,11 @@ pub enum BuildError {
     UnsizeTailsPast { ty: PTy, limit: u8 },
     /// A fact the build asked of [`Adts`] named a head not made yet (D225): the need,
     /// handed up instead of read as absence; the driver makes the head and retries.
-    Unmade(blaze_flow_lower::HeadNeed),
+    Unmade(HeadNeed),
 }
 
-impl From<blaze_query::Needed<blaze_flow_lower::HeadNeed>> for BuildError {
-    fn from(need: blaze_query::Needed<blaze_flow_lower::HeadNeed>) -> BuildError {
+impl From<blaze_query::Needed<HeadNeed>> for BuildError {
+    fn from(need: blaze_query::Needed<HeadNeed>) -> BuildError {
         BuildError::Unmade(need.hand_up())
     }
 }
@@ -1421,242 +1419,3 @@ impl fmt::Display for BuildError {
 }
 
 impl core::error::Error for BuildError {}
-
-/// Builds coroutine `ordinal` of `body` (the owner's, checked once as `checked`: the
-/// `ordinal`-th `async` block in expression order, [`coroutines_in`]) at the owner's instance
-/// `subst` names (coroutine.rs, "THE EMIT POINTS"): its entry, its resume fn, its drop and its
-/// state's shape. The caller finds the owner, its arguments and the ordinal from the
-/// coroutine's ground type ([`coroutine_of`]), for an instance of `Adts::future_poll`, of
-/// `AsyncItems::resume` or of `drop_in_place` whose first argument is a coroutine; one build
-/// gives all three. Its state is laid out from TYPES before it is built (`plan`:
-/// [`coroutine_state::lay_state`] and the flow's table of identities, ASYNC.md P8), and before
-/// any body that holds it by value is built; a body that asks a state not laid is refused with
-/// [`BuildError::MissingRecord`] naming the owner (never built late). `plan` is `None` only in
-/// this crate's unit tests.
-pub fn build_coroutine<A: Allocator + Copy>(
-    body: &BodyView<'_>,
-    checked: &Checked<'_>,
-    ordinal: u32,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    plan: Option<coroutine_state::StatePlan<'_>>,
-    alloc: A,
-) -> Result<BuiltCoroutine<A>, BuildError> {
-    if !checked.diags.is_empty() {
-        return Err(BuildError::Diagnostics { count: u32::try_from(checked.diags.len()).unwrap_or(u32::MAX) });
-    }
-    walk::coroutine::build(body, checked, ordinal, subst, adts, plan, alloc)
-}
-
-/// Builds the instance `subst` names of `body`, checked once generically as `checked`, of a fn
-/// whose signature is `sig`, in `alloc`.
-pub fn build<A: Allocator + Copy>(
-    body: &BodyView<'_>,
-    checked: &Checked<'_>,
-    sig: &FnSig<'_>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    if !checked.diags.is_empty() {
-        return Err(BuildError::Diagnostics { count: u32::try_from(checked.diags.len()).unwrap_or(u32::MAX) });
-    }
-    let generics = sig.parent_count.checked_add(sig.own_count).ok_or(BuildError::Malformed { what: "a generic count past u32" })?;
-    if subst.args.len() != generics as usize {
-        return Err(BuildError::Malformed { what: "an instance whose argument count is not its fn's generic count" });
-    }
-    walk::build(body, checked, sig, subst, adts, walk::Kind::Body, alloc)
-}
-
-/// Builds the instance of trait method `which` at the `ordinal`-th closure written in `body`
-/// (the owner's, checked once as `checked`), at the owner's instance `subst` names: `Fn::call`,
-/// `FnMut::call_mut` or `FnOnce::call_once` at `[closure, (args..)]` (codegen.md, "Closures
-/// and the Fn traits"): the closure's body when `which` is its kind, a thin entry over the body
-/// when weaker. The caller finds the owner, its arguments and the ordinal from the closure's
-/// ground type ([`closure_of`]) and `which` from the instance's item.
-pub fn build_closure<A: Allocator + Copy>(
-    body: &BodyView<'_>,
-    checked: &Checked<'_>,
-    ordinal: u32,
-    which: FnTrait,
-    sig: &FnSig<'_>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    if !checked.diags.is_empty() {
-        return Err(BuildError::Diagnostics { count: u32::try_from(checked.diags.len()).unwrap_or(u32::MAX) });
-    }
-    let closure = walk::closures_in(body).find(|c| c.0 == ordinal).map(|c| c.1).ok_or(BuildError::Malformed { what: "a closure ordinal past its owner body's closures" })?;
-    let Some(Expr::Closure { params, body: root, .. }) = body.exprs.get(closure.ix()).copied() else {
-        return Err(BuildError::Malformed { what: "a closure body asked of an expression that is not a closure" });
-    };
-    let params = body.pat_lists.get(params.range()).ok_or(BuildError::Malformed { what: "a closure's parameters past `pat_lists`" })?;
-    let view = BodyView { params, root, ..*body };
-    walk::build(&view, checked, sig, subst, adts, walk::Kind::Closure(closure, which), alloc)
-}
-
-/// Builds the instance of trait method `which` (`Fn::call`, `FnMut::call_mut` or
-/// `FnOnce::call_once`) at `[callee, tuple]` where `callee` is a fn ITEM type or a fn POINTER
-/// type, not a closure. The Reference, "Function item types": "All function items implement
-/// `Fn`, `FnMut`, `FnOnce`, `Copy`, `Clone`, `Send`, and `Sync`"; core's function.rs: "`Fn` is
-/// implemented automatically by closures ... as well as (safe) function pointers". The
-/// instance is a SHIM: `self` taken as `which` takes it, ignored for a fn item (zero-sized),
-/// loaded and called indirectly for a fn pointer, the tuple's fields passed on as the callee's
-/// arguments (codegen.md, "Closures and the Fn traits"). For `FnDef(item, args)`, `sig` is
-/// `item`'s signature and `subst.args` the list `args` names; for a fn pointer `sig` is `None`
-/// and `subst.args` empty. The caller picks this for an `Fn*` method's instance whose first
-/// argument [`closure_of`] does not read as a closure.
-pub fn build_fn_shim<A: Allocator + Copy>(
-    callee: PTy,
-    tuple: PTy,
-    which: FnTrait,
-    sig: Option<&FnSig<'_>>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    walk::build_fn_shim(callee, tuple, which, sig, subst, adts, alloc)
-}
-
-/// Builds the `ReifyShim` of `#[track_caller]` fn `callee` (whose signature is `sig`, at the
-/// instance `subst` names): the plain fn-pointer entry point (with no hidden `&Location`
-/// parameter) that materializes a `Location` row for `callee`'s own definition site
-/// ([`Adts::def_site`]) and calls `callee` directly with that location passed last
-/// (walk/track_caller.rs).
-pub fn build_reify_shim<A: Allocator + Copy>(
-    callee: ItemKey,
-    sig: &FnSig<'_>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    walk::build_reify_shim(callee, sig, subst, adts, alloc)
-}
-
-/// Builds the by-value `self` `VTableShim` for `target` (named by [`VTABLE_SHIM_ITEM`]): takes
-/// `(data_ptr: *mut Self, args..)` where `data_ptr` points to the concrete receiver in memory
-/// (e.g. a `Box<dyn FnOnce>`'s heap allocation), moves `Self` out by value according to its Rust
-/// ABI, and calls `target` directly.
-///
-/// `sig` is `Some` for a concrete impl method (`subst.args == target.args`) or a fn item's
-/// `FnOnce::call_once` (`subst.args == fn_item_args`); `None` for a closure's `FnOnce::call_once`
-/// or a fn pointer's `FnOnce::call_once`.
-pub fn build_vtable_shim<A: Allocator + Copy>(
-    target: Instance,
-    sig: Option<&FnSig<'_>>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    walk::build_vtable_shim(target, sig, subst, adts, alloc)
-}
-
-/// Builds the test report shim for a monomorphic `#[test]` fn returning a `T: Termination` other
-/// than `()` (docs/plan/design/test.md, piece 8; named by [`TEST_REPORT_SHIM_ITEM`]): takes C
-/// `main`'s `(argc, argv)` arguments (ignored), calls `test()`, passes its return value to
-/// `<R as Termination>::report` (`report_fn`), and returns the resulting `ExitCode` byte
-/// zero-extended to `i32` (`0` = pass, non-zero = failure).
-pub fn build_test_report_shim<A: Allocator + Copy>(
-    test: ItemKey,
-    test_sig: &FnSig<'_>,
-    report_fn: ItemKey,
-    report_sig: &FnSig<'_>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    walk::build_test_report_shim(test, test_sig, report_fn, report_sig, subst, adts, alloc)
-}
-
-/// Builds the CTOR FN `ctor` of variant `variant` (a struct's is 0) of a tuple struct or tuple
-/// variant at the instance `subst` names: the function the ctor's name is as a VALUE (the
-/// Reference, "Structs" and "Enumerations": a tuple-like struct or variant "defines a
-/// constructor function"; "Function item types"), its parameters the fields in order, its
-/// result the value. `sig` is the ctor's signature. A call written with the ctor's path as its
-/// callee is built in place and never calls this; a call through a parenthesized path, a fn
-/// item value, a fn pointer or a `Fn*` shim does (ctor_fn.rs).
-pub fn build_ctor_fn<A: Allocator + Copy>(
-    ctor: ItemKey,
-    variant: u32,
-    sig: &FnSig<'_>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    walk::build_ctor_fn(ctor, variant, sig, subst, adts, alloc)
-}
-
-/// Builds the `Clone::clone` the LANGUAGE gives `Self` (`subst.args`, one type: a tuple, a
-/// closure, a fn item or a fn pointer; the Reference, "Special types and traits", `Clone`), at
-/// the trait's method `clone`, which no impl's text holds (clone_fn.rs). `copy` is the
-/// checker's answer to `Self: Copy` (the seam's `holds`): when it holds, the bytes are copied
-/// and no field's `clone` runs; else each field (a closure's captures in order) is cloned by
-/// its own `clone`, in order, the clones made dropped if a later one unwinds.
-pub fn build_builtin_clone<A: Allocator + Copy>(
-    clone: ItemKey,
-    copy: bool,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    walk::build_builtin_clone(clone, copy, subst, adts, alloc)
-}
-
-/// Builds the builtin `From::from` shim for structural error unions (`subst.args = [Dst, Src]`),
-/// injecting a member or remapping a strict sub-union into `Dst`.
-pub fn build_builtin_from<A: Allocator + Copy>(
-    from: ItemKey,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    walk::build_builtin_from(from, subst, adts, alloc)
-}
-
-/// Builds a builtin `FnPtr` trait method shim (`addr`, `as_ptr`, `from_ptr`) for a fn pointer `Self`.
-pub fn build_builtin_fn_ptr<A: Allocator + Copy>(
-    method: ItemKey,
-    sig: &FnSig<'_>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    walk::build_builtin_fn_ptr(method, sig, subst, adts, alloc)
-}
-
-/// What the instance `subst` names of `body` reads of trait shapes, before it is built: its
-/// dynamic calls' slots and its upcasts' words, in expression order. With the instance's
-/// [`InstanceKey`] it makes the record's key ([`vtable::record_key`]; codegen.md, "Trait
-/// objects: vtables and dynamic calls"): an edit to a trait changes the key of exactly the
-/// functions whose slot or word moved.
-pub fn object_reads<A: Allocator + Copy>(
-    body: &BodyView<'_>,
-    checked: &Checked<'_>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Vec<vtable::ObjectRead, A>, BuildError> {
-    if !checked.diags.is_empty() {
-        return Err(BuildError::Diagnostics { count: u32::try_from(checked.diags.len()).unwrap_or(u32::MAX) });
-    }
-    walk::object_reads(body, checked, subst, adts, alloc)
-}
-
-/// Builds the instance `subst` names of the `drop_in_place` lang fn as the drop glue of its
-/// one type argument (module doc, "Drops"): `body`, `checked` and `sig` are that fn's, whose
-/// written body is not built. The caller picks this for every instance of
-/// `Adts::lang_fn("drop_in_place")`.
-pub fn build_drop_glue<A: Allocator + Copy>(
-    body: &BodyView<'_>,
-    checked: &Checked<'_>,
-    sig: &FnSig<'_>,
-    subst: &mut Subst<'_, '_>,
-    adts: &dyn Adts,
-    alloc: A,
-) -> Result<Built<A>, BuildError> {
-    if subst.args.len() != 1 || sig.inputs.len() != 1 {
-        return Err(BuildError::Malformed { what: "a `drop_in_place` not of one type parameter and one parameter" });
-    }
-    walk::build(body, checked, sig, subst, adts, walk::Kind::DropGlue, alloc)
-}

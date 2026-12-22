@@ -355,7 +355,7 @@ impl Coroutines {
 /// library declares none, or its lookup is refused: the builder then refuses an `.await`
 /// naming `poll`.
 pub(crate) fn future_poll<P: FrontEnd>(program: &P) -> Option<ItemKey> {
-    program.lang_item(LangItem::FuturePoll).ok().and_then(|a| blaze_flow_lower::fact_or_none(a))
+    program.lang_item(LangItem::FuturePoll).ok().and_then(|a| blaze_query::fact_or_none(a))
 }
 
 /// The library items an `.await` and a coroutine's entries are built from. `None` when any is
@@ -363,11 +363,11 @@ pub(crate) fn future_poll<P: FrontEnd>(program: &P) -> Option<ItemKey> {
 /// reached body names `Poll`), or its variants are not the library's `Ready` and `Pending`:
 /// the builder then refuses the async block or the `.await` naming `Adts::async_items`.
 pub(crate) fn async_items<P: FrontEnd>(program: &P) -> Option<AsyncItems> {
-    let into_future = program.lang_item(LangItem::IntoFuture).ok().and_then(|a| blaze_flow_lower::fact_or_none(a))?;
-    let poll = blaze_flow_lower::fact_or_none(program.lang_named("Poll"))?;
-    let pin =blaze_flow_lower::fact_or_none( program.lang_named("pin"))?;
-    let resume =blaze_flow_lower::fact_or_none( program.lang_named("coroutine_resume"))?;
-    let adt = blaze_flow_lower::fact_or_none(program.adt(poll))?;
+    let into_future = program.lang_item(LangItem::IntoFuture).ok().and_then(|a| blaze_query::fact_or_none(a))?;
+    let poll = blaze_query::fact_or_none(program.lang_named("Poll"))?;
+    let pin =blaze_query::fact_or_none( program.lang_named("pin"))?;
+    let resume =blaze_query::fact_or_none( program.lang_named("coroutine_resume"))?;
+    let adt = blaze_query::fact_or_none(program.adt(poll))?;
     // Core's task/poll.rs: `pub enum Poll<T> { Ready(T), Pending }`: by the variants' names.
     let at = |name: &str| adt.variants.iter().position(|v| v.name == Name::of(name)).and_then(|i| u32::try_from(i).ok());
     Some(AsyncItems { into_future, poll, ready: at("Ready")?, pending: at("Pending")?, pin, resume })
@@ -552,11 +552,11 @@ pub(crate) fn part_of(adts: &dyn Adts, instance: Instance, ground: &PortableTys<
     let view = ground.view();
     let [first] = view.list(instance.args).ok()? else { return None };
     let of = blaze_build::coroutine_of(view, *first)?;
-    let part = if blaze_flow_lower::fact_or_none(adts.future_poll()) == Some(instance.item) {
+    let part = if blaze_query::fact_or_none(adts.future_poll()) == Some(instance.item) {
         Part::Poll
-    } else if blaze_flow_lower::fact_or_none(adts.async_items()).map(|a| a.resume) == Some(instance.item) {
+    } else if blaze_query::fact_or_none(adts.async_items()).map(|a| a.resume) == Some(instance.item) {
         Part::Resume
-    } else if blaze_flow_lower::fact_or_none(adts.lang_fn(FnLang::DropInPlace.lang())) == Some(instance.item) {
+    } else if blaze_query::fact_or_none(adts.lang_fn(FnLang::DropInPlace.lang())) == Some(instance.item) {
         Part::Drop
     } else {
         return None;
@@ -569,7 +569,7 @@ pub(crate) fn part_of(adts: &dyn Adts, instance: Instance, ground: &PortableTys<
 /// not in the program (the call is then refused as any callee not reached).
 pub(crate) fn owner_of<P: FrontEnd>(program: &P, adts: &dyn Adts, called: Instance, ground: &PortableTys<'_>) -> Option<usize> {
     let (of, _) = part_of(adts, called, ground)?;
-    blaze_flow_lower::fact_or_none(program.fn_index(of.owner))
+    blaze_query::fact_or_none(program.fn_index(of.owner))
 }
 
 /// Whether `instance`'s first argument is a coroutine: with an item that is not its tabled

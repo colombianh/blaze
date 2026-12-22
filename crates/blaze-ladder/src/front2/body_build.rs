@@ -93,26 +93,7 @@ pub(crate) fn build_closure_body<'a, P: FrontEnd, A: core::alloc::Allocator + Co
     blaze_body_build::build_closure_body(verified, tys, owner, subst, adts, out_alloc).map_err(|e| map_body_build_error(owner, e))
 }
 
-fn role_of(role: blaze_flow_lower::identity::Role) -> blaze_body::Role {
-    use blaze_flow_lower::identity::Role;
-    match role {
-        Role::Value => blaze_body::Role::Value,
-        Role::Borrow => blaze_body::Role::Borrow,
-        Role::Awaitee => blaze_body::Role::Awaitee,
-        Role::Pin => blaze_body::Role::Pin,
-        Role::Result => blaze_body::Role::Result,
-    }
-}
-
-fn local_of_identity(v: blaze_body::Verified<'_>, id: blaze_flow_lower::identity::Identity) -> Option<blaze_body::Local> {
-    use blaze_body::LocalKind;
-    use blaze_flow_lower::identity::Identity;
-    let want = match id {
-        Identity::Return => LocalKind::Return,
-        Identity::Arg(i) => LocalKind::Arg(i),
-        Identity::Binding(p) => LocalKind::Binding(p),
-        Identity::Temp(e, role) => LocalKind::Temp(e, role_of(role)),
-    };
+fn local_of_identity(v: blaze_body::Verified<'_>, want: blaze_body::LocalKind) -> Option<blaze_body::Local> {
     (0..v.locals()).find(|&i| v.local(blaze_body::Local(i)).kind == want).map(blaze_body::Local)
 }
 

@@ -521,7 +521,7 @@ pub extern "C" fn main() -> i32 {
 
     impl LayoutFacts for ProgramAdts<'_, '_> {
         fn adt(&self, key: ItemKey) -> Option<Adt<'_>> {
-            blaze_flow_lower::fact_or_none(self.0.adt(key))
+            blaze_query::fact_or_none(self.0.adt(key))
         }
 
         fn repr(&self, key: ItemKey) -> Result<ReprAttrs, Missing> {

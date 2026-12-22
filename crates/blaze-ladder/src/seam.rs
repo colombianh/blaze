@@ -28,7 +28,7 @@ pub type CheckedBodies = Vec<Option<Checked<'static>>, Global>;
 /// As [`CheckedBodies`]: a constant's or static's data record as the seam hands it.
 pub type SeamData = blaze_build::data::DataRecord<Global>;
 /// As [`CheckedBodies`]: a coroutine's state recipe as the seam hands it.
-pub type SeamRecipe = blaze_flow_lower::state_recipe::StateRecipe<Global>;
+pub type SeamRecipe = blaze_body::state_recipe::StateRecipe<Global>;
 
 /// Why [`FrontEnd::source_position`] gave no line and column: one home in blaze-build (rule 30),
 /// where a caller site's [`blaze_build::SiteGap::Placement`] names it too.
@@ -153,11 +153,11 @@ pub trait FrontEnd {
     fn function(&self, i: usize) -> FnFacts<'_>;
     /// For a C-variadic foreign fn `key` (`...` last), its declared parameter count; `None`
     /// for any other fn.
-    fn c_variadic(&self, key: ItemKey) -> blaze_consteval::Answer<u32, blaze_flow_lower::HeadNeed>;
+    fn c_variadic(&self, key: ItemKey) -> blaze_consteval::Answer<u32, blaze_borrow::HeadNeed>;
     /// For fn `key` under `#[rustc_legacy_const_generics(i, ..)]`, the listed argument
     /// positions (blaze-build `Adts::legacy_const_generics`); empty for any other fn.
     fn legacy_const_generics(&self, key: ItemKey) -> &[u32];
-    fn entry(&self) -> blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>;
+    fn entry(&self) -> blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>;
     /// Types of heads, including the return type in `rust_start`.
     fn types(&self) -> PTys<'_>;
     /// The type indices in the body lent by `function(i)`. A front that lowers every
@@ -171,28 +171,28 @@ pub trait FrontEnd {
     /// Whether `ty: trait_` holds in fn `i`'s world, by the checker's own solver
     /// (`blaze_typeck::holds`): an impl the language gives counts as a written one does (a
     /// tuple's, a closure's, a fn item's or a fn pointer's `Copy`; clone_shim.rs asks it).
-    fn holds(&self, i: usize, trait_: ItemKey, ty: PTy, ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,ResolveError>;
+    fn holds(&self, i: usize, trait_: ItemKey, ty: PTy, ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,ResolveError>;
     /// ADT `adt`'s `Drop` impl, by the ADT's item alone in fn `i`'s world (blaze-typeck
     /// `adt_drop_impl`): a `Drop` impl covers every instance of its ADT (E0366/E0367), so no
     /// argument is imported and nothing is selected. Its scratch lives in `alloc`, the caller's.
-    fn adt_drop_impl(&self, i: usize, drop_trait: ItemKey, adt: ItemKey, alloc: Alloc<'_>) -> Result<blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>, ResolveError>;
+    fn adt_drop_impl(&self, i: usize, drop_trait: ItemKey, adt: ItemKey, alloc: Alloc<'_>) -> Result<blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>, ResolveError>;
     /// Makes what the instance questions (`resolve`, `selects`, `adt_drop_impl`, `normalize`)
     /// asked and found unmade since the last call, as the body check makes its world's fills
     /// (front2 check.rs `make_all`): an instance's arguments meet shapes no check asked (a
     /// generic body's `F: FnMut(char) -> bool` read at `IsWhitespace` asks `MultiCharEq`'s
     /// impls at `IsWhitespace`, the blanket among them). `Ok(false)` when nothing was asked:
     /// the question's `Missing` is then its refusal. Fn `i` names a refusal.
-    fn make_asked(&mut self, i: usize) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,crate::run::RunError>;
+    fn make_asked(&mut self, i: usize) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,crate::run::RunError>;
     fn sig(&self, i: usize) -> FnSig<'_>;
-    fn fn_index(&self, key: ItemKey) -> blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>;
+    fn fn_index(&self, key: ItemKey) -> blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>;
     /// For a generic `inline for` function at row `i` instantiated at concrete ground `args`
     /// (in `ground`), returns the tabled monomorphized specialization row if one was built.
-    fn specialized_row(&self, _i: usize, _args: &[PTy], _ground: PTys<'_>) -> blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>;
+    fn specialized_row(&self, _i: usize, _args: &[PTy], _ground: PTys<'_>) -> blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>;
     /// On-demand specialization of a generic `inline for` function at row `i` for concrete ground
     /// `args` (in `ground`). Returns `Ok(Some((spec_row, checked)))` when row `i` has generic
     /// `inline for` loops (`checked` is `Some` the first time the specialization is created or
     /// handed over, `None` when already cached), or `Ok(None)` for ordinary functions.
-    fn specialize_inline_for(&mut self, _i: usize, _args: &[PTy], _ground: PTys<'_>) -> Result<blaze_consteval::Answer<(usize, Option<Checked<'static>>), blaze_flow_lower::HeadNeed>, RunError>;
+    fn specialize_inline_for(&mut self, _i: usize, _args: &[PTy], _ground: PTys<'_>) -> Result<blaze_consteval::Answer<(usize, Option<Checked<'static>>), blaze_borrow::HeadNeed>, RunError>;
     /// Each soft-float routine's fn in the program's compiler_builtins, found by its exported
     /// name (front2/builtins_shim.rs `find`, INTRINSICS.md 3.5): asked once a run by the record
     /// walk's maker; `alloc` holds the scratch. `Builtins::NOT_LOOKED_UP`: an `f128` operation
@@ -202,7 +202,7 @@ pub trait FrontEnd {
     /// Reference, "Functions": "Functions may qualify their signatures with an ABI"). The
     /// builder asks it of every fn it builds or calls (`Adts::abi`), a dynamic call's trait fn
     /// included, whose body the program may leave out.
-    fn fn_abi(&self, key: ItemKey) -> blaze_consteval::Answer<Abi, blaze_flow_lower::HeadNeed>;
+    fn fn_abi(&self, key: ItemKey) -> blaze_consteval::Answer<Abi, blaze_borrow::HeadNeed>;
     /// Every body checked, by index: `None` for a fn without one. A body with any diagnostic
     /// or gap is a refusal, never a `Some`.
     fn check_all(&mut self) -> Result<Vec<Option<Checked<'static>>, Global>, RunError>;
@@ -212,14 +212,14 @@ pub trait FrontEnd {
     /// The digest of fn `i`'s checked body's read list (front2 body_reads.rs), `checked` the
     /// body [`FrontEnd::check_all`] handed over for `i`: what a code record's key holds of what
     /// the check read. `None` where none was filed, which the caller refuses by name.
-    fn body_reads(&self, i: usize, checked: &Checked<'static>) -> blaze_consteval::Answer<crate::front2::body_reads::ReadsDigest, blaze_flow_lower::HeadNeed>;
+    fn body_reads(&self, i: usize, checked: &Checked<'static>) -> blaze_consteval::Answer<crate::front2::body_reads::ReadsDigest, blaze_borrow::HeadNeed>;
     /// D106: makes fn `key`'s row, lowers and checks its ONE body, and makes what that body's
     /// build asks the `&self` getters (its callees' heads, the ADT rows its types name, its
     /// constants, statics and dyn tables): its index and its checked body, handed over owned
     /// (as `check_all` hands them). `Ok(None)`: no such fn, or it has no checked body. Asked
     /// once per key per run (run/make_one.rs `MakerState::ensure`). The default refuses by name:
     /// a front end that checks only the whole program has no one-body form.
-    fn check_one(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<(usize, Checked<'static>), blaze_flow_lower::HeadNeed>, RunError>;
+    fn check_one(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<(usize, Checked<'static>), blaze_borrow::HeadNeed>, RunError>;
     /// D106: the row of fn item `key` made from its HEAD alone, once, no body checked: its
     /// index. Two kinds ask it. A ctor (a tuple struct's or tuple variant's,
     /// [`FrontEnd::ctor_of`] answers it) has no body to check (`check_one` lowers a body), and
@@ -230,7 +230,7 @@ pub trait FrontEnd {
     /// as a value may have been found by its record, so no check of this run made its head.
     /// `Ok(None)`: no row for it. A front end that tables every row up front answers by
     /// [`FrontEnd::fn_index`].
-    fn head_row(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>, RunError> {
+    fn head_row(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>, RunError> {
         Ok(self.fn_index(key))
     }
     /// D106: the instance of fn `i` the walk asked for is made; a lazy program may drop that
@@ -238,19 +238,19 @@ pub trait FrontEnd {
     fn done(&mut self, i: usize) {
         let _ = i;
     }
-    fn fn_lang(&self, l: FnLang) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>;
+    fn fn_lang(&self, l: FnLang) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>;
     /// The `drop` lang trait and its `drop` fn.
-    fn drop_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_flow_lower::HeadNeed>;
+    fn drop_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_borrow::HeadNeed>;
     /// The `#[blaze::drop_with]` lang trait and its `drop_with` fn.
-    fn drop_with_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_flow_lower::HeadNeed> {
+    fn drop_with_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_borrow::HeadNeed> {
         blaze_consteval::Answer::absent()
     }
     /// Whether ADT `adt` carries `#[blaze::linear]`.
-    fn adt_is_linear(&self, _adt: ItemKey) -> blaze_consteval::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn adt_is_linear(&self, _adt: ItemKey) -> blaze_consteval::Answer<(), blaze_borrow::HeadNeed> {
         blaze_consteval::Answer::absent()
     }
     /// Whether ADT `adt` carries `#[blaze::holds]` (parametric linear container).
-    fn adt_is_holds(&self, _adt: ItemKey) -> blaze_consteval::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn adt_is_holds(&self, _adt: ItemKey) -> blaze_consteval::Answer<(), blaze_borrow::HeadNeed> {
         blaze_consteval::Answer::absent()
     }
     /// Whether ADT `adt` is a bulk-reclaimed bump allocator (`#[blaze::bump_alloc]` on the ADT,
@@ -261,7 +261,7 @@ pub trait FrontEnd {
         _i: usize,
         _adt: ItemKey,
         _alloc: Alloc<'_>,
-    ) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>, ResolveError> {
+    ) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>, ResolveError> {
         Ok(blaze_consteval::Answer::have(false))
     }
     /// The type table holding [`Self::drop_with_impls`] pattern `PTy`s (may be live `store.tys`
@@ -283,14 +283,14 @@ pub trait FrontEnd {
     }
     /// The item core marks as `item`: `Ok(None)` where the program's crates mark none; a
     /// marked item the front end cannot read is a refusal naming it, never a panic.
-    fn lang_item(&self, item: LangItem) -> Result<blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>, LangRefusal>;
-    fn lang_trait_fn(&self, trait_: LangItem, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>;
+    fn lang_item(&self, item: LangItem) -> Result<blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>, LangRefusal>;
+    fn lang_trait_fn(&self, trait_: LangItem, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>;
     /// The `report` method of `#[lang = "termination"]` (`std::process::Termination::report`),
     /// if the program's crates declare `#[lang = "termination"]`.
-    fn termination_report(&self) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>;
+    fn termination_report(&self) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>;
     /// Trait `t` as a trait object sees it (blaze-build's `Adts::object_trait`); `None` where
     /// the front end made no table of it (the builder then refuses the vtable by name).
-    fn object_trait(&self, t: ItemKey) -> blaze_consteval::Answer<blaze_build::vtable::ObjectTrait<'_>, blaze_flow_lower::HeadNeed>;
+    fn object_trait(&self, t: ItemKey) -> blaze_consteval::Answer<blaze_build::vtable::ObjectTrait<'_>, blaze_borrow::HeadNeed>;
     /// A MAKE ASKS FOR WHAT IT READS (D194, 2026-11-21): the build asked
     /// [`FrontEnd::object_trait`] of trait `t` and found no table, so the record walk's make
     /// (run/make_one.rs `make_instance`) asks for it here by name and builds again. The table of
@@ -301,7 +301,7 @@ pub trait FrontEnd {
     /// (one that tables every trait up front, or `t`'s table is there already), and the build's
     /// `NoTrait` is the refusal. A trait whose table cannot be made is the front end's refusal
     /// by name. The default makes nothing.
-    fn object_table(&mut self, t: ItemKey) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,RunError> {
+    fn object_table(&mut self, t: ItemKey) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,RunError> {
         let _ = t;
         Ok(blaze_consteval::Answer::have(false))
     }
@@ -316,23 +316,23 @@ pub trait FrontEnd {
         let _ = owner;
         Ok(())
     }
-    fn adt(&self, key: ItemKey) -> blaze_consteval::Answer<Adt<'_>, blaze_flow_lower::HeadNeed>;
+    fn adt(&self, key: ItemKey) -> blaze_consteval::Answer<Adt<'_>, blaze_borrow::HeadNeed>;
     /// An item's name for messages, where the front end can give it.
-    fn item_named(&self, key: ItemKey) -> blaze_consteval::Answer<Box<str>, blaze_flow_lower::HeadNeed>;
+    fn item_named(&self, key: ItemKey) -> blaze_consteval::Answer<Box<str>, blaze_borrow::HeadNeed>;
     /// The item paths `type_name` and the validity assertions print (`blaze_build::Adts::type_names`).
-    fn type_names(&self) -> blaze_consteval::Answer<&dyn blaze_build::type_name::TypeNames, blaze_flow_lower::HeadNeed>;
+    fn type_names(&self) -> blaze_consteval::Answer<&dyn blaze_build::type_name::TypeNames, blaze_borrow::HeadNeed>;
     /// Why a survey left `key` out of the program (a reached fn whose check failed, an ADT row
     /// not made, a fn with no head or no body): the build's "no ABI", "no ADT row" and "no
     /// callee" refusals of a call or a type naming it then say this cause instead of only the
     /// symptom. `None` in a run (a run stops at the first such cause).
-    fn left_out(&self, key: ItemKey) -> blaze_consteval::Answer<&str, blaze_flow_lower::HeadNeed>;
+    fn left_out(&self, key: ItemKey) -> blaze_consteval::Answer<&str, blaze_borrow::HeadNeed>;
     /// Whether fn `key` is NOUNWIND (front2 program/head_abi.rs `BuildAbi`): its ABI is of the
     /// Reference's "non-unwinding" category ("C", "system"; not "Rust", "rust-call" or an ABI
     /// ending in "-unwind"), or it is `#[rustc_nounwind]`. For a fn with a body: a panic that
     /// reaches its edge aborts (blaze-build's `Adts::nounwind`); for a foreign declaration: a
     /// call of it never unwinds. `None`: not tabled; the builder then refuses an `extern` body
     /// under `panic = unwind` by name.
-    fn nounwind(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>;
+    fn nounwind(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>;
     /// Function code-generation attributes (`#[inline]`, `#[inline(always)]`, `#[inline(never)]`, `#[cold]`).
     fn fn_attrs(&self, key: ItemKey) -> blaze_lir::func::FnAttrs;
     /// Whether fn `key` is `#[track_caller]`: its own signature says so, or it is a trait
@@ -340,7 +340,7 @@ pub trait FrontEnd {
     /// attribute": an impl's method inherits it). `None`: not tabled, the trait's declaration
     /// not tabled, or a front end that does not answer; blaze-build then passes no location and
     /// refuses what depends on one by name.
-    fn track_caller(&self, _key: ItemKey) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>;
+    fn track_caller(&self, _key: ItemKey) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>;
     /// Where the call at `expr` of `owner`'s body is, item-relative (rule 71): the file as the
     /// program sees it, `owner`, and the expression's first byte from the item's first, or the
     /// outermost macro call's when the call is in an expansion. `Err`: the step that gave no
@@ -359,7 +359,7 @@ pub trait FrontEnd {
     /// no file: a trap row's site (blaze-build `Adts::expr_site`). By default the offset of
     /// [`FrontEnd::caller_site`]'s answer; the lazy front end answers from the body alone, so
     /// an item whose file has no shown path (a toolchain crate's) still has one.
-    fn expr_site(&self, owner: ItemKey, expr: blaze_typeck::ExprId) -> blaze_consteval::Answer<u32, blaze_flow_lower::HeadNeed>;
+    fn expr_site(&self, owner: ItemKey, expr: blaze_typeck::ExprId) -> blaze_consteval::Answer<u32, blaze_borrow::HeadNeed>;
     /// The line and the column (each from 1; the column in chars) of byte `site` of item
     /// `item`'s text, from the item's present first byte in today's text of its file and that
     /// file's line starts: what a `#[track_caller]` `Location`'s line and column are when the
@@ -370,12 +370,12 @@ pub trait FrontEnd {
     /// (`lang_start::<T>`) called by the C entry shim (blaze-build start.rs), in the program's
     /// own process (run.md piece 6). `None` for a blaze edition (bstd's hosted entry, or `fn
     /// main()` called directly until run.md piece 13).
-    fn rust_start(&self) -> blaze_consteval::Answer<&crate::front2::start::RustStart, blaze_flow_lower::HeadNeed>;
+    fn rust_start(&self) -> blaze_consteval::Answer<&crate::front2::start::RustStart, blaze_borrow::HeadNeed>;
     /// The item the library marks `#[lang = "name"]`, for the builder's own items the
     /// checker's `LangItem` has no variant for (front2/coroutines.rs: the `Poll` enum, the
     /// `Pin` struct, the coroutine resume fn). `None`: no such mark; the builder then refuses
     /// the form by name.
-    fn lang_named(&self, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>;
+    fn lang_named(&self, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>;
     /// The state recipe of `owner`'s async block `ordinal` (blaze-flow-lower state_recipe.rs:
     /// its saved locals as types), made WITH the owner's check (front2 coroutine_recipes.rs):
     /// what run/lay_states.rs lays the state out from. `Some(Err)`: the block's flow was refused
@@ -385,17 +385,17 @@ pub trait FrontEnd {
         &self,
         _owner: ItemKey,
         _ordinal: u32,
-    ) -> Result<blaze_consteval::Answer<&blaze_flow_lower::state_recipe::StateRecipe<Global>, blaze_flow_lower::HeadNeed>, blaze_flow_lower::Refusal>;
+    ) -> Result<blaze_consteval::Answer<&blaze_body::state_recipe::StateRecipe<Global>, blaze_borrow::HeadNeed>, blaze_flow_lower::Refusal>;
     /// The fn whose head made the opaque type `opaque` (an `impl Trait` in its return type, an
     /// `async fn`'s future), and the opaque's index among that fn's. `None`: no head of the
     /// program made it, or a front end that does not answer.
-    fn opaque_of(&self, _opaque: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_flow_lower::HeadNeed>;
+    fn opaque_of(&self, _opaque: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_borrow::HeadNeed>;
     /// If `opaque` is an RPITIT default-body twin (`rpitit::default_key`), returns the source
     /// opaque key stored in `store.opaques` and `done.hidden`; otherwise returns `opaque`.
     fn opaque_filed(&self, opaque: ItemKey) -> ItemKey;
     /// Ensures the defining head (and RPITIT default row, if a twin) for `opaque` is loaded in
     /// the front end's store. Returns `Ok(true)` if new state was loaded.
-    fn opaque_head(&mut self, _opaque: ItemKey) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,crate::run::RunError> {
+    fn opaque_head(&mut self, _opaque: ItemKey) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,crate::run::RunError> {
         Ok(blaze_consteval::Answer::have(false))
     }
     /// The fn that defines the `impl Trait` types of type alias `alias` (an [`Self::opaque_of`]
@@ -410,18 +410,18 @@ pub trait FrontEnd {
     /// its check refused "NotAHead(.., \"a type alias\")" (tests/local_statics.rs
     /// `an_alias_opaque_whose_defining_fn_is_not_called_is_laid_out`). Absence means no head
     /// made it; an error names the alias whose defining fn was not found.
-    fn opaque_definer(&self, opaque: ItemKey) -> Result<blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>, crate::front2::tait::DefinerMiss> {
+    fn opaque_definer(&self, opaque: ItemKey) -> Result<blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>, crate::front2::tait::DefinerMiss> {
         self.opaque_of(opaque).map(|(owner, index)| {
             if crate::front2::tait::of_alias(index) { self.alias_definer(owner) } else { Ok(owner) }
         }).transpose()
     }
     /// The cause of the last `normalize` that gave no type (the trait by name, `Self`'s form,
     /// the solver's error or "no answer"): the build's `Projection` refusal then names it.
-    fn last_projection(&self) -> blaze_consteval::Answer<Box<str>, blaze_flow_lower::HeadNeed>;
+    fn last_projection(&self) -> blaze_consteval::Answer<Box<str>, blaze_borrow::HeadNeed>;
     /// Constant item `item`'s value as the front end evaluated it (front2 evaluates every
     /// constant a checked body reads, once, when the program is made); `None` where it made
     /// none.
-    fn const_record(&self, item: ItemKey) -> blaze_consteval::Answer<&blaze_build::data::DataRecord<std::alloc::Global>, blaze_flow_lower::HeadNeed>;
+    fn const_record(&self, item: ItemKey) -> blaze_consteval::Answer<&blaze_build::data::DataRecord<std::alloc::Global>, blaze_borrow::HeadNeed>;
     /// The value of `need` (a constant read by path, or a `const { .. }` block) at ground
     /// arguments `args` (types of `from`, the build's ground table), evaluated now: the
     /// build's instance loop pulls each need of an instance before it walks it
@@ -437,15 +437,15 @@ pub trait FrontEnd {
     /// names the instance it made each fn word from (blaze-consteval `ConstRecord::fns`), so
     /// the answer is read, never searched for. `None` where no record of it names the key
     /// (refused by the builder as `BuildError::NoConstFnInstance`).
-    fn const_fn_instance(&self, key: blaze_build::InstanceKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> blaze_consteval::Answer<blaze_build::Instance, blaze_flow_lower::HeadNeed>;
+    fn const_fn_instance(&self, key: blaze_build::InstanceKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> blaze_consteval::Answer<blaze_build::Instance, blaze_borrow::HeadNeed>;
     /// The vtable reference that key `key` names in a constant's or static's record this front
     /// end evaluated (`DataTarget::Vtable(key)`), its types copied into `ground`: the record
     /// names the table it made each vtable word from (blaze-consteval `ConstRecord::vtables`).
-    fn const_vtable_ref(&self, key: blaze_build::vtable::VtableKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> blaze_consteval::Answer<blaze_build::vtable::VtableRef, blaze_flow_lower::HeadNeed>;
+    fn const_vtable_ref(&self, key: blaze_build::vtable::VtableKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> blaze_consteval::Answer<blaze_build::vtable::VtableRef, blaze_borrow::HeadNeed>;
     /// Whether the build pulls each instance's constants at its ground arguments from
     /// [`FrontEnd::const_at`] (front2), or the front end evaluates constants only at no
     /// arguments, as records the build reads.
-    fn evaluates_at_args(&self) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>;
+    fn evaluates_at_args(&self) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>;
     /// Every `static` item's record as the front end evaluated it, sorted by key (front2
     /// evaluates every static its bodies name, once, when the program is made: front2
     /// statics.rs); empty where it made none. run.rs `static_image` places them.
@@ -453,28 +453,28 @@ pub trait FrontEnd {
     /// `format_args!` expression `e` of `owner`'s body as the builder reads its template
     /// ([`blaze_build::Adts::format_template`]); `None` where the front end made none (the
     /// builder refuses it by name).
-    fn format_template(&self, _owner: ItemKey, _e: ExprId) -> blaze_consteval::Answer<&[blaze_build::FmtPiece<'_>], blaze_flow_lower::HeadNeed>;
+    fn format_template(&self, _owner: ItemKey, _e: ExprId) -> blaze_consteval::Answer<&[blaze_build::FmtPiece<'_>], blaze_borrow::HeadNeed>;
     /// The pinned core's `rt::Argument` constructor for `trait_`
     /// ([`blaze_build::Adts::fmt_argument_new`]); `None` where the front end found none.
-    fn fmt_argument_new(&self, _trait_: blaze_typeck::FmtTrait) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>;
+    fn fmt_argument_new(&self, _trait_: blaze_typeck::FmtTrait) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>;
     /// The struct `core::fmt::rt::Argument` (`#[lang = "format_argument"]`).
-    fn fmt_argument_adt(&self) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>;
-    fn int_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<u128, blaze_flow_lower::HeadNeed>;
-    fn int_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<u128, blaze_flow_lower::HeadNeed>;
-    fn string(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[u8], blaze_flow_lower::HeadNeed>;
+    fn fmt_argument_adt(&self) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>;
+    fn int_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<u128, blaze_borrow::HeadNeed>;
+    fn int_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<u128, blaze_borrow::HeadNeed>;
+    fn string(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[u8], blaze_borrow::HeadNeed>;
     /// Float literal `e` of `owner`'s body, its text rounded to the nearest `f64` and to the
     /// nearest `f32` (each rounded once, from the text): the back half picks by the type the
     /// check gave it. `None`: the front end did not read it (the builder refuses it).
-    fn float_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<(u64, u32), blaze_flow_lower::HeadNeed>;
+    fn float_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<(u64, u32), blaze_borrow::HeadNeed>;
     /// Float literal pattern `p` of `owner`'s body (`Pat::Lit` or `Pat::NegLit`): its
     /// magnitude's text rounded to the nearest `f64` and `f32`, as [`FrontEnd::float_lit`].
-    fn float_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<(u64, u32), blaze_flow_lower::HeadNeed>;
+    fn float_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<(u64, u32), blaze_borrow::HeadNeed>;
     /// String or byte string literal pattern `p` of `owner`'s body: its bytes, unescaped.
-    fn str_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<&[u8], blaze_flow_lower::HeadNeed>;
+    fn str_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<&[u8], blaze_borrow::HeadNeed>;
     /// The projection `<args[0] as trait_<args[1..]>>::name` at ground `args` (in `ground`),
     /// normalized by the front end's solver (`blaze_typeck::normalize_projection`): `Ok(None)`
     /// when it is not normalized (the builder refuses it by name).
-    fn normalize(&self, trait_: ItemKey, name: blaze_typeck::Name, args: &[PTy], ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<PTy, blaze_flow_lower::HeadNeed>, ResolveError>;
+    fn normalize(&self, trait_: ItemKey, name: blaze_typeck::Name, args: &[PTy], ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<PTy, blaze_borrow::HeadNeed>, ResolveError>;
     /// ADT `key`'s `#[repr(..)]`, as its head read it. `Err(Missing { item: key })` when the
     /// head is not made yet (a lazy front notes it for `make_asked`): never a default
     /// `repr(Rust)`, which would make the answer depend on what was asked first (D194).
@@ -483,36 +483,36 @@ pub trait FrontEnd {
     /// `_end`, as its head read them): what the layout narrows the scalar to and takes niches
     /// outside of. The default range: the whole scalar. `Err(Missing)` as [`Self::repr`].
     fn valid_range(&self, key: ItemKey) -> Result<blaze_build::layout::ValidRange, blaze_build::layout::Missing>;
-    fn intrinsic(&self, item: ItemKey) -> blaze_consteval::Answer<Intrinsic, blaze_flow_lower::HeadNeed>;
-    fn static_item(&self, key: ItemKey) -> blaze_consteval::Answer<StaticItem, blaze_flow_lower::HeadNeed>;
+    fn intrinsic(&self, item: ItemKey) -> blaze_consteval::Answer<Intrinsic, blaze_borrow::HeadNeed>;
+    fn static_item(&self, key: ItemKey) -> blaze_consteval::Answer<StaticItem, blaze_borrow::HeadNeed>;
     /// Static `key`'s C symbol when an `extern` block declares it (the Reference, "External
     /// blocks", "Statics": no initializer, its storage the foreign object's): its place is
     /// that symbol and it has no record. `None` for any other static.
-    fn foreign_static(&self, key: ItemKey) -> blaze_consteval::Answer<&str, blaze_flow_lower::HeadNeed>;
+    fn foreign_static(&self, key: ItemKey) -> blaze_consteval::Answer<&str, blaze_borrow::HeadNeed>;
     /// Variant `variant` of enum `adt`'s discriminant value, explicit or implicit; `None` is
     /// its index.
     /// `Err(Missing { item: adt })` when the enum's head is not made yet (as [`Self::repr`]),
     /// never `None`, which would number its variants by index.
-    fn discriminant(&self, adt: ItemKey, variant: u32) -> Result<blaze_consteval::Answer<i128, blaze_flow_lower::HeadNeed>, blaze_build::layout::Missing>;
-    fn ctor_of(&self, key: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_flow_lower::HeadNeed>;
+    fn discriminant(&self, adt: ItemKey, variant: u32) -> Result<blaze_consteval::Answer<i128, blaze_borrow::HeadNeed>, blaze_build::layout::Missing>;
+    fn ctor_of(&self, key: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_borrow::HeadNeed>;
     /// The fn's code identity: what its instances' keys are made from.
     fn code_of(&self, i: usize) -> ContentId;
     /// Source item text of fn row `i`, available even when the row was opened via `head_row` or
     /// `check_one_typed` without re-lowering from source. Returns `None` for synthetic/textless rows.
-    fn item_text(&self, i: usize) -> blaze_consteval::Answer<&str, blaze_flow_lower::HeadNeed> {
+    fn item_text(&self, i: usize) -> blaze_consteval::Answer<&str, blaze_borrow::HeadNeed> {
         let t = self.function(i).text;
         match (!t.is_empty()).then_some(t) { Some(v) => blaze_consteval::Answer::have(v), None => blaze_consteval::Answer::absent() }
     }
     /// Optional command-scoped shared lazy front-end cache (for sharing converged polymorphization
     /// summaries across parallel export workers and worker epoch resets).
-    fn shared_front(&self) -> blaze_consteval::Answer<crate::front2::program::lazy::SharedLazyFrontHandle, blaze_flow_lower::HeadNeed> {
+    fn shared_front(&self) -> blaze_consteval::Answer<crate::front2::program::lazy::SharedLazyFrontHandle, blaze_borrow::HeadNeed> {
         blaze_consteval::Answer::absent()
     }
     /// Whether `resolve(item, args)` may safely read/publish `shared_front().resolve_cache`.
     /// Returns `false` whenever export-override crates are active or when `item` (or `resolved`)
     /// is a foreign / panic-entry / alloc-shim / export-bound symbol whose binding depends on the
     /// program's linked crate set (Rule 21).
-    fn can_share_resolve(&self, _item: ItemKey, _resolved: Option<ItemKey>) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn can_share_resolve(&self, _item: ItemKey, _resolved: Option<ItemKey>) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed> {
         blaze_consteval::Answer::have(true)
     }
     /// Returns the verified non-local [`SharedKeyOrigin`] of `key` if known to this front end
@@ -522,7 +522,7 @@ pub trait FrontEnd {
         &self,
         _key: ItemKey,
         _alloc: blaze_own::SharedAlloc<'static>,
-    ) -> blaze_consteval::Answer<crate::front2::program::lazy::shared::SharedKeyOrigin, blaze_flow_lower::HeadNeed> {
+    ) -> blaze_consteval::Answer<crate::front2::program::lazy::shared::SharedKeyOrigin, blaze_borrow::HeadNeed> {
         blaze_consteval::Answer::absent()
     }
     /// Registers a cached non-local [`SharedKeyOrigin`] for `key` into this front end's key map
@@ -533,12 +533,12 @@ pub trait FrontEnd {
         &mut self,
         _key: ItemKey,
         _origin: &crate::front2::program::lazy::shared::SharedKeyOrigin,
-    ) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed> {
+    ) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed> {
         blaze_consteval::Answer::have(true)
     }
     /// Returns `true` iff row `i`'s live body contains any `inline for` loops (which reflect on
     /// concrete generic type parameters and must remain concrete under polymorphization).
-    fn has_inline_for(&self, _i: usize) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn has_inline_for(&self, _i: usize) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed> {
         blaze_consteval::Answer::have(false)
     }
     /// Attaches a monotonic clock for per-subphase `check_one` timing telemetry.

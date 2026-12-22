@@ -29,10 +29,9 @@
 //! ([`FlowOf::is_nested`] is `false`).
 
 use blaze_flow::{Flow, Origin};
-use blaze_flow_lower::{
-    AdtFacts, CallBounds, CalleeFacts, ClosureFlow, External, Facts, FieldRegion, Need, ParamOrigin, Refusal, Requirement, Shape, lower, lower_async,
-    lower_async_fn, lower_closure, lower_closure_as_fn_once, lower_closure_external, lower_const_block,
-};
+use blaze_body_lower::{AdtFacts, CallBounds, CalleeFacts, Facts, Need, Requirement, Shape};
+use blaze_borrow::{FieldRegion};
+use blaze_flow_lower::{ClosureFlow, External, ParamOrigin, Refusal, lower, lower_async, lower_async_fn, lower_closure, lower_closure_as_fn_once, lower_closure_external, lower_const_block};
 use blaze_own::{AVec, Alloc};
 use blaze_typeck as tc;
 
@@ -203,83 +202,83 @@ pub fn closure_flow_of_as_fn_once<'a>(
 
 /// `Facts::trait_relates_nothing` on a bool path (D225): no gate proof is held here, so a
 /// need reads as not proven (stricter, never looser) — today's `Facts` bools cannot need.
-fn relates_nothing(facts: &dyn blaze_flow_lower::Facts, trait_: tc::ItemKey) -> bool {
+fn relates_nothing(facts: &dyn blaze_body_lower::Facts, trait_: tc::ItemKey) -> bool {
     struct NoProof;
-    impl<Q> blaze_flow_lower::Covers<Q> for NoProof {
+    impl<Q> blaze_query::Covers<Q> for NoProof {
         fn covers(&self, _need: &Q) -> bool { false }
     }
     facts.trait_relates_nothing(trait_).have_or_absent(&NoProof).is_ok_and(|fact| fact.is_some())
 }
 
 /// `Facts::is_auto_trait` on a bool path (D225), as [`relates_nothing`].
-fn is_auto_trait(facts: &dyn blaze_flow_lower::Facts, trait_: tc::ItemKey) -> bool {
+fn is_auto_trait(facts: &dyn blaze_body_lower::Facts, trait_: tc::ItemKey) -> bool {
     struct NoProof;
-    impl<Q> blaze_flow_lower::Covers<Q> for NoProof {
+    impl<Q> blaze_query::Covers<Q> for NoProof {
         fn covers(&self, _need: &Q) -> bool { false }
     }
     facts.is_auto_trait(trait_).have_or_absent(&NoProof).is_ok_and(|fact| fact.is_some())
 }
 impl Facts for NestedFacts<'_, '_> {
-    fn adt(&self, adt: tc::ItemKey) -> blaze_flow_lower::Answer<AdtFacts, blaze_flow_lower::HeadNeed> {
+    fn adt(&self, adt: tc::ItemKey) -> blaze_query::Answer<AdtFacts, blaze_borrow::HeadNeed> {
         self.facts.adt(adt)
     }
-    fn callee(&self, item: tc::ItemKey) -> blaze_flow_lower::Answer<CalleeFacts, blaze_flow_lower::HeadNeed> {
+    fn callee(&self, item: tc::ItemKey) -> blaze_query::Answer<CalleeFacts, blaze_borrow::HeadNeed> {
         self.facts.callee(item)
     }
-    fn callee_param_view(&self, callee: tc::ItemKey, param: u16) -> blaze_flow_lower::Answer<tc::FieldView, blaze_flow_lower::HeadNeed> {
+    fn callee_param_view(&self, callee: tc::ItemKey, param: u16) -> blaze_query::Answer<tc::FieldView, blaze_borrow::HeadNeed> {
         self.facts.callee_param_view(callee, param)
     }
     // The head records' regions (D148), forwarded: a callee's signature (`Facts::sig`'s one
     // source) and the clause columns a closure's signature is read from (closure.rs
     // `sig_slots`) are the owner's facts. Without it a nested flow read `NoRegions` and every
     // closure a clause expected was refused `ClosureClauseUnread`.
-    fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts {
+    fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts {
         self.facts.regions()
     }
-    fn region_tys(&self) -> blaze_flow_lower::Answer<tc::PTys<'_>, blaze_flow_lower::HeadNeed> {
+    fn region_tys(&self) -> blaze_query::Answer<tc::PTys<'_>, blaze_borrow::HeadNeed> {
         self.facts.region_tys()
     }
-    fn fn_binders(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn fn_binders(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.fn_binders()
     }
-    fn closure_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::have(())
+    fn closure_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::have(())
     }
-    fn async_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::have(())
+    fn async_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::have(())
     }
     // `borrows_of` lowers and checks every const block's body ([`FlowOf::ConstBlock`]).
-    fn const_block_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::have(())
+    fn const_block_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::have(())
     }
-    fn is_future(&self, ty: tc::PTy) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn is_future(&self, ty: tc::PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
         self.facts.is_future(ty)
     }
-    fn field(&self, adt: tc::ItemKey, variant: u32, name: tc::Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn field(&self, adt: tc::ItemKey, variant: u32, name: tc::Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         self.facts.field(adt, variant, name)
     }
-    fn field_count(&self, adt: tc::ItemKey, variant: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn field_count(&self, adt: tc::ItemKey, variant: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         self.facts.field_count(adt, variant)
     }
-    fn field_param(&self, adt: tc::ItemKey, variant: u32, field: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn field_param(&self, adt: tc::ItemKey, variant: u32, field: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         self.facts.field_param(adt, variant, field)
     }
-    fn field_lead(&self, adt: tc::ItemKey, variant: u32, field: u32) -> blaze_flow_lower::Answer<blaze_flow_lower::FieldLead, blaze_flow_lower::HeadNeed> {
+    fn field_lead(&self, adt: tc::ItemKey, variant: u32, field: u32) -> blaze_query::Answer<blaze_body_lower::FieldLead, blaze_borrow::HeadNeed> {
         self.facts.field_lead(adt, variant, field)
     }
-    fn param_copy(&self, index: u32) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn param_copy(&self, index: u32) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.param_copy(index)
     }
-    fn alias_copy(&self, alias: tc::PTy) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn alias_copy(&self, alias: tc::PTy) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.alias_copy(alias)
     }
-    fn shape(&self, item: tc::ItemKey) -> blaze_flow_lower::Answer<Shape<'_>, blaze_flow_lower::HeadNeed> {
+    fn shape(&self, item: tc::ItemKey) -> blaze_query::Answer<Shape<'_>, blaze_borrow::HeadNeed> {
         self.facts.shape(item)
     }
-    fn call_bounds(&self, item: tc::ItemKey) -> blaze_flow_lower::Answer<CallBounds<'_>, blaze_flow_lower::HeadNeed> {
+    fn call_bounds(&self, item: tc::ItemKey) -> blaze_query::Answer<CallBounds<'_>, blaze_borrow::HeadNeed> {
         self.facts.call_bounds(item)
     }
-    fn object_trait_lifetimes(&self, trait_: tc::ItemKey) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn object_trait_lifetimes(&self, trait_: tc::ItemKey) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
         self.facts.object_trait_lifetimes(trait_)
     }
     // The one call rule's counts (one_call.rs `FactsArity`, `CallSel::impl_at`), forwarded:
@@ -288,85 +287,85 @@ impl Facts for NestedFacts<'_, '_> {
     // rule counted was refused `Count` and every selected impl with an associated value
     // `HeadUnread`, though the gather had filed them all (census wave-1119: 30,061 and 758
     // `Count`, "the read answers: the gather did not file it"; 9,512 `HeadUnread`).
-    fn trait_lifetimes(&self, trait_: tc::ItemKey) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn trait_lifetimes(&self, trait_: tc::ItemKey) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         self.facts.trait_lifetimes(trait_)
     }
-    fn alias_lifetimes(&self, trait_: tc::ItemKey, name: tc::Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn alias_lifetimes(&self, trait_: tc::ItemKey, name: tc::Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         self.facts.alias_lifetimes(trait_, name)
     }
     // Forwarded for the same reason: unforwarded, every `F: [const] Destruct` of a closure
     // argument (`Option::map`) asked a selection typeck files no row for, refused `Unanswered`.
-    fn trait_relates_nothing(&self, trait_: tc::ItemKey) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn trait_relates_nothing(&self, trait_: tc::ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.trait_relates_nothing(trait_)
     }
-    fn is_auto_trait(&self, trait_: tc::ItemKey) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn is_auto_trait(&self, trait_: tc::ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.is_auto_trait(trait_)
     }
-    fn is_try_as_dyn_trait(&self, trait_: tc::ItemKey) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn is_try_as_dyn_trait(&self, trait_: tc::ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.is_try_as_dyn_trait(trait_)
     }
-    fn is_fn_trait(&self, trait_: tc::ItemKey) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn is_fn_trait(&self, trait_: tc::ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.is_fn_trait(trait_)
     }
-    fn is_future_trait(&self, trait_: tc::ItemKey) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn is_future_trait(&self, trait_: tc::ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.is_future_trait(trait_)
     }
-    fn is_into_future_trait(&self, trait_: tc::ItemKey) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn is_into_future_trait(&self, trait_: tc::ItemKey) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.is_into_future_trait(trait_)
     }
-    fn assoc_item(&self, trait_: tc::ItemKey, name: tc::Name) -> blaze_flow_lower::Answer<tc::ItemKey, blaze_flow_lower::HeadNeed> {
+    fn assoc_item(&self, trait_: tc::ItemKey, name: tc::Name) -> blaze_query::Answer<tc::ItemKey, blaze_borrow::HeadNeed> {
         self.facts.assoc_item(trait_, name)
     }
-    fn owner_trait_impl(&self, trait_: tc::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::OwnerTraitImpl, blaze_flow_lower::HeadNeed> {
+    fn owner_trait_impl(&self, trait_: tc::ItemKey) -> blaze_query::Answer<blaze_body_lower::OwnerTraitImpl, blaze_borrow::HeadNeed> {
         self.facts.owner_trait_impl(trait_)
     }
-    fn deref_impl(&self, adt: tc::ItemKey) -> blaze_flow_lower::Answer<tc::ItemKey, blaze_flow_lower::HeadNeed> {
+    fn deref_impl(&self, adt: tc::ItemKey) -> blaze_query::Answer<tc::ItemKey, blaze_borrow::HeadNeed> {
         self.facts.deref_impl(adt)
     }
-    fn is_zero_slot_builtin_assoc(&self, trait_: tc::ItemKey, name: tc::Name) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn is_zero_slot_builtin_assoc(&self, trait_: tc::ItemKey, name: tc::Name) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.is_zero_slot_builtin_assoc(trait_, name)
     }
-    fn rpitit_opaque(&self, opaque: tc::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::RpititOpaque, blaze_flow_lower::HeadNeed> {
+    fn rpitit_opaque(&self, opaque: tc::ItemKey) -> blaze_query::Answer<blaze_body_lower::RpititOpaque, blaze_borrow::HeadNeed> {
         self.facts.rpitit_opaque(opaque)
     }
-    fn impl_fn(&self, imp: tc::ItemKey, fn_name: tc::Name) -> blaze_flow_lower::Answer<tc::ItemKey, blaze_flow_lower::HeadNeed> {
+    fn impl_fn(&self, imp: tc::ItemKey, fn_name: tc::Name) -> blaze_query::Answer<tc::ItemKey, blaze_borrow::HeadNeed> {
         self.facts.impl_fn(imp, fn_name)
     }
     // Every fact the body's facts answer, forwarded (a nested flow asks what the owner's does).
-    fn ties(&self, item: tc::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::Ties<'_>, blaze_flow_lower::HeadNeed> {
+    fn ties(&self, item: tc::ItemKey) -> blaze_query::Answer<blaze_body_lower::Ties<'_>, blaze_borrow::HeadNeed> {
         self.facts.ties(item)
     }
-    fn adt_variances(&self, adt: tc::ItemKey) -> blaze_flow_lower::Answer<&[blaze_flow_lower::Variance], blaze_flow_lower::HeadNeed> {
+    fn adt_variances(&self, adt: tc::ItemKey) -> blaze_query::Answer<&[blaze_borrow::Variance], blaze_borrow::HeadNeed> {
         self.facts.adt_variances(adt)
     }
     // The owner's implied bounds and kind, forwarded: the owner's own flow is lowered through
     // these facts too (borrows.rs `flow_of(.., &nested, ..)`). A closure's or async block's
     // flow does not read them (its signature is its own; its temporaries are not the item's).
-    fn implied_bounds(&self) -> blaze_flow_lower::Answer<(&[(u32, tc::regions::Region)], &[(tc::regions::Region, tc::regions::Region)]), blaze_flow_lower::HeadNeed> {
+    fn implied_bounds(&self) -> blaze_query::Answer<(&[(u32, tc::regions::Region)], &[(tc::regions::Region, tc::regions::Region)]), blaze_borrow::HeadNeed> {
         self.facts.implied_bounds()
     }
-    fn constant_initializer(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn constant_initializer(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.facts.constant_initializer()
     }
-    fn field_regions(&self, adt: tc::ItemKey, variant: u32, field: u32) -> blaze_flow_lower::Answer<&[FieldRegion], blaze_flow_lower::HeadNeed> {
+    fn field_regions(&self, adt: tc::ItemKey, variant: u32, field: u32) -> blaze_query::Answer<&[FieldRegion], blaze_borrow::HeadNeed> {
         self.facts.field_regions(adt, variant, field)
     }
-    fn copy_args(&self, adt: tc::ItemKey) -> blaze_flow_lower::Answer<&[bool], blaze_flow_lower::HeadNeed> {
+    fn copy_args(&self, adt: tc::ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
         self.facts.copy_args(adt)
     }
-    fn inst_is_copy(&self, ty: tc::PTy) -> blaze_flow_lower::Answer<blaze_flow_lower::InstCopy<'_>, blaze_flow_lower::HeadNeed> {
+    fn inst_is_copy(&self, ty: tc::PTy) -> blaze_query::Answer<blaze_body_lower::InstCopy<'_>, blaze_borrow::HeadNeed> {
         self.facts.inst_is_copy(ty)
     }
-    fn drop_args(&self, adt: tc::ItemKey) -> blaze_flow_lower::Answer<&[bool], blaze_flow_lower::HeadNeed> {
+    fn drop_args(&self, adt: tc::ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
         self.facts.drop_args(adt)
     }
-    fn inst_needs_drop(&self, ty: tc::PTy) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn inst_needs_drop(&self, ty: tc::PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
         self.facts.inst_needs_drop(ty)
     }
-    fn drop_strict(&self, adt: tc::ItemKey) -> blaze_flow_lower::Answer<&[bool], blaze_flow_lower::HeadNeed> {
+    fn drop_strict(&self, adt: tc::ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
         self.facts.drop_strict(adt)
     }
-    fn drop_lifetimes(&self, adt: tc::ItemKey) -> blaze_flow_lower::Answer<&[bool], blaze_flow_lower::HeadNeed> {
+    fn drop_lifetimes(&self, adt: tc::ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
         self.facts.drop_lifetimes(adt)
     }
     fn closure_requirements(&self, closure: tc::ExprId) -> &[Requirement] {
@@ -492,7 +491,7 @@ fn peel_to_dyn(tys: tc::PTys<'_>, mut ty: tc::PTy, facts: &ReadBy<'_, '_>) -> Op
         match tys.node(ty).ok()? {
             tc::PNode::Dynamic(_) => return Some(ty),
             tc::PNode::Ref(_, inner) | tc::PNode::Ptr(_, inner) => ty = inner,
-            tc::PNode::Adt(k, args) if blaze_flow_lower::fact_or_none(facts.adt(k)).is_some_and(|a| a.is_box) => {
+            tc::PNode::Adt(k, args) if blaze_query::fact_or_none(facts.adt(k)).is_some_and(|a| a.is_box) => {
                 ty = *tys.list(args).ok()?.first()?;
             }
             _ => return None,
@@ -722,7 +721,7 @@ pub fn classify_closure_env_use<'a>(
                             && es[0] == cur
                             && let Some(&pty) = done.expr_ty.get(pe.ix())
                             && let Ok(tc::PNode::Adt(k, _)) = tys.node(pty)
-                            && blaze_flow_lower::fact_or_none(facts.adt(k)).is_some_and(|a| a.is_box)
+                            && blaze_query::fact_or_none(facts.adt(k)).is_some_and(|a| a.is_box)
                         {
                             Some((pe, false))
                         } else {

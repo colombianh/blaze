@@ -38,6 +38,8 @@ blaze-body-lower = { workspace = true, optional = true }
 oracle = ["dep:blaze-flow-lower", "dep:blaze-body-lower"]
 
 [dev-dependencies]
+blaze-borrow.workspace = true
+blaze-query.workspace = true
 # End-to-end MIR -> LIR lowering and execution tests for `algebra` MIR passes.
 blaze-body-build.workspace = true
 blaze-body-lower.workspace = true

@@ -32,11 +32,11 @@ blaze-own.workspace = true
 blaze-ids.workspace = true
 
 [dev-dependencies]
+blaze-borrow.workspace = true
 blaze-own = { workspace = true, features = ["std", "testing"] }
 # Lowering the fixture's checked bodies to blaze-body's form for the ported fixture suite.
 blaze-body-lower.workspace = true
 blaze-build = { workspace = true, features = ["testing"] }
-blaze-flow-lower.workspace = true
 # `Fx`: the table world's types and ADTs, written by hand.
 blaze-typeck = { workspace = true, features = ["testing"] }
 # `fixture::World`: the old evaluator's table world (ADTs, layouts' facts, fn kinds), wrapped.

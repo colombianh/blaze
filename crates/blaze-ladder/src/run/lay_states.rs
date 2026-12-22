@@ -72,7 +72,7 @@ fn not_answered() -> BuildError {
 /// owner still unchecked did not check (or is not in the program), refused naming it.
 pub(super) fn unchecked_owner<P: FrontEnd>(program: &P, asking: usize, owner: ItemKey) -> RunError {
     let error = BuildError::UnsupportedSig { what: "an async block whose owner fn has no checked body" };
-    RunError::ItemRefused { function: program.function(asking).named(), error, item: owner, path: blaze_flow_lower::fact_or_none(program.item_named(owner)) }
+    RunError::ItemRefused { function: program.function(asking).named(), error, item: owner, path: blaze_query::fact_or_none(program.item_named(owner)) }
 }
 
 /// A build error met ordering, laying or building a state, as the run's refusal: a projection
@@ -80,12 +80,12 @@ pub(super) fn unchecked_owner<P: FrontEnd>(program: &P, asking: usize, owner: It
 /// form, the solver's error; rule 19), as make_one.rs `build_refusal` names it.
 fn build_error<P: FrontEnd>(program: &P, function: Named, error: BuildError, range: Option<blaze_typeck::Range>) -> RunError {
     if let BuildError::Projection { .. } = error
-        && let Some(why) =blaze_flow_lower::fact_or_none( program.last_projection())
+        && let Some(why) =blaze_query::fact_or_none( program.last_projection())
     {
         return RunError::Projection { function, why };
     }
     if let BuildError::CoroutineRecipe { owner, .. } = error {
-        return RunError::ItemRefused { function, error, item: owner, path: blaze_flow_lower::fact_or_none(program.item_named(owner)) };
+        return RunError::ItemRefused { function, error, item: owner, path: blaze_query::fact_or_none(program.item_named(owner)) };
     }
     RunError::Build { function, error, range }
 }
@@ -229,7 +229,7 @@ pub(super) fn lay_and_build<'a, P: FrontEnd, L: core::alloc::Allocator + Clone>(
     };
     let unchecked: Cell<Option<ItemKey>> = Cell::new(None);
     let owner_of = |c: CoroutineOf| -> Option<usize> {
-        let Some(ci) = blaze_flow_lower::fact_or_none(program.fn_index(c.owner)) else {
+        let Some(ci) = blaze_query::fact_or_none(program.fn_index(c.owner)) else {
             unchecked.set(Some(c.owner));
             return None;
         };
@@ -338,7 +338,7 @@ pub(super) fn lay_and_build_one<'a, P: FrontEnd, L: core::alloc::Allocator + Clo
     let of_laid = &laid_all[of_pos..of_pos + 1];
     let unchecked: Cell<Option<ItemKey>> = Cell::new(None);
     let owner_of = |c: CoroutineOf| -> Option<usize> {
-        let Some(ci) = blaze_flow_lower::fact_or_none(program.fn_index(c.owner)) else {
+        let Some(ci) = blaze_query::fact_or_none(program.fn_index(c.owner)) else {
             unchecked.set(Some(c.owner));
             return None;
         };
@@ -558,7 +558,7 @@ fn order_and_lay<'a, P: FrontEnd, L: core::alloc::Allocator + Clone>(
     let unchecked: Cell<Option<ItemKey>> = Cell::new(None);
     // The owner's index and checked body of coroutine `c`, or `None` (and `unchecked` set).
     let owner_of = |c: CoroutineOf| -> Option<usize> {
-        let Some(ci) = blaze_flow_lower::fact_or_none(program.fn_index(c.owner)) else {
+        let Some(ci) = blaze_query::fact_or_none(program.fn_index(c.owner)) else {
             unchecked.set(Some(c.owner));
             return None;
         };
@@ -601,7 +601,7 @@ fn order_and_lay<'a, P: FrontEnd, L: core::alloc::Allocator + Clone>(
                     if n > 0 {
                         path.push_str(" -> ");
                     }
-                    match blaze_flow_lower::fact_or_none(program.item_named(c.owner)) {
+                    match blaze_query::fact_or_none(program.item_named(c.owner)) {
                         Some(p) => path.push_str(&p),
                         None => path.push_str(&std::format!("{:#x}", c.owner.0)),
                     }
@@ -780,6 +780,7 @@ fn held_types<'a, P: FrontEnd>(
 /// already laid: the order says so) and its drop flags, with its saved locals' table by
 /// identity (blaze-flow-lower identity.rs: what the build names its slots by), sorted.
 #[expect(clippy::too_many_arguments, reason = "the lay's tables, borrowed apart")]
+
 fn lay_one<'a, P: FrontEnd, L: core::alloc::Allocator + Clone>(
     program: &P,
     bodies: &Bodies<'_>,
@@ -831,7 +832,7 @@ fn lay_one<'a, P: FrontEnd, L: core::alloc::Allocator + Clone>(
             })?;
         flags.push(needs);
     }
-    let mut upvar_ids: AVec<'_, blaze_flow_lower::identity::Identity> = AVec::new_in(alloc);
+    let mut upvar_ids: AVec<'_, blaze_body::LocalKind> = AVec::new_in(alloc);
     let mut upvar_has_flag: AVec<'_, bool> = AVec::new_in(alloc);
     let mut upvar_has_rest: AVec<'_, bool> = AVec::new_in(alloc);
     let mut partial: Option<AVec<'_, bool>> = None;
@@ -861,7 +862,7 @@ fn lay_one<'a, P: FrontEnd, L: core::alloc::Allocator + Clone>(
                     })?;
                 let needs_rest = p_bits.get(f.base.ix()).copied().unwrap_or(false);
                 if needs || needs_rest {
-                    let id = blaze_flow_lower::identity::Identity::Binding(f.base);
+                    let id = blaze_body::LocalKind::Binding(f.base);
                     if !recipe.saved.iter().any(|s| s.identity == id) && !upvar_ids.iter().any(|&x| x == id) {
                         upvar_ids.push(id);
                         upvar_has_flag.push(needs);
@@ -883,8 +884,8 @@ fn lay_one<'a, P: FrontEnd, L: core::alloc::Allocator + Clone>(
     let mut needs_rest: AVec<'_, bool> = AVec::with_capacity_in(recipe.saved.len(), alloc);
     for (s, &needs_flag) in recipe.saved.iter().zip(flags.iter()) {
         let want = match s.identity {
-            blaze_flow_lower::identity::Identity::Binding(p) => partial.as_deref().and_then(|bits| bits.get(p.ix()).copied()).unwrap_or(false),
-            blaze_flow_lower::identity::Identity::Temp(e, _) => needs_flag && temp_partial.as_deref().and_then(|bits| bits.get(e.ix()).copied()).unwrap_or(false),
+            blaze_body::LocalKind::Binding(p) => partial.as_deref().and_then(|bits| bits.get(p.ix()).copied()).unwrap_or(false),
+            blaze_body::LocalKind::Temp(e, _) => needs_flag && temp_partial.as_deref().and_then(|bits| bits.get(e.ix()).copied()).unwrap_or(false),
             _ => false,
         };
         needs_rest.push(want);

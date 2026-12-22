@@ -15,6 +15,8 @@ doctest = false
 
 # core and alloc only beside the two crates it joins; the allocator is a value the caller passes.
 [dependencies]
+blaze-body-lower.workspace = true
+blaze-body.workspace = true
 blaze-flow.workspace = true
 blaze-typeck.workspace = true
 blaze-own.workspace = true

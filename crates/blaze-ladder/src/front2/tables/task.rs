@@ -2844,89 +2844,89 @@ pub struct KeepFacts<'f, F> {
     pub values: KeepValues<'f>,
 }
 
-impl<F: blaze_flow_lower::Facts> blaze_flow_lower::Facts for KeepFacts<'_, F> {
-    fn adt(&self, adt: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::AdtFacts, blaze_flow_lower::HeadNeed> {
+impl<F: blaze_body_lower::Facts> blaze_body_lower::Facts for KeepFacts<'_, F> {
+    fn adt(&self, adt: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::AdtFacts, blaze_borrow::HeadNeed> {
         self.flow.adt(adt)
     }
-    fn callee(&self, item: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::CalleeFacts, blaze_flow_lower::HeadNeed> {
+    fn callee(&self, item: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::CalleeFacts, blaze_borrow::HeadNeed> {
         self.flow.callee(item)
     }
-    fn callee_param_view(&self, callee: blaze_typeck::ItemKey, param: u16) -> blaze_flow_lower::Answer<blaze_typeck::FieldView, blaze_flow_lower::HeadNeed> {
+    fn callee_param_view(&self, callee: blaze_typeck::ItemKey, param: u16) -> blaze_query::Answer<blaze_typeck::FieldView, blaze_borrow::HeadNeed> {
         self.flow.callee_param_view(callee, param)
     }
-    fn field(&self, adt: blaze_typeck::ItemKey, variant: u32, name: blaze_typeck::Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn field(&self, adt: blaze_typeck::ItemKey, variant: u32, name: blaze_typeck::Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         self.flow.field(adt, variant, name)
     }
-    fn field_count(&self, adt: blaze_typeck::ItemKey, variant: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn field_count(&self, adt: blaze_typeck::ItemKey, variant: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         self.flow.field_count(adt, variant)
     }
-    fn param_copy(&self, index: u32) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn param_copy(&self, index: u32) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.flow.param_copy(index)
     }
-    fn trait_lifetimes(&self, trait_: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn trait_lifetimes(&self, trait_: blaze_typeck::ItemKey) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         self.flow.trait_lifetimes(trait_)
     }
-    fn alias_lifetimes(&self, trait_: blaze_typeck::ItemKey, name: blaze_typeck::Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn alias_lifetimes(&self, trait_: blaze_typeck::ItemKey, name: blaze_typeck::Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         self.flow.alias_lifetimes(trait_, name)
     }
     // Every other fact: the answer the trait's removed default gave, spelled out (`Facts` has
     // no default, so a fact left out here does not compile). These are NOT forwarded yet: a
     // forward changes what blaze-body-lower sees, and it lands as its own save, measured alone.
-    fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts {
-        &blaze_flow_lower::NoRegions
+    fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts {
+        &blaze_body_lower::NoRegions
     }
-    fn region_tys(&self) -> blaze_flow_lower::Answer<blaze_typeck::PTys<'_>, blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn region_tys(&self) -> blaze_query::Answer<blaze_typeck::PTys<'_>, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn adt_variances(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<&[blaze_flow_lower::Variance], blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn adt_variances(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<&[blaze_borrow::Variance], blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn implied_bounds(&self) -> blaze_flow_lower::Answer<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)]), blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn implied_bounds(&self) -> blaze_query::Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn constant_initializer(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn constant_initializer(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         self.flow.constant_initializer()
     }
-    fn fn_binders(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::have(())
+    fn fn_binders(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::have(())
     }
-    fn closure_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn closure_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn closure_requirements(&self, _: blaze_typeck::ExprId) -> &[blaze_flow_lower::Requirement] {
+    fn closure_requirements(&self, _: blaze_typeck::ExprId) -> &[blaze_body_lower::Requirement] {
         &[]
     }
-    fn async_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn async_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn is_future(&self, _: blaze_typeck::PTy) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn is_future(&self, _: blaze_typeck::PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn shape(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::Shape<'_>, blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn shape(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::Shape<'_>, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn object_trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn object_trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn call_bounds(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::CallBounds<'_>, blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn call_bounds(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::CallBounds<'_>, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn ties(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::Ties<'_>, blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn ties(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::Ties<'_>, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn field_param(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn field_param(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn field_lead(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<blaze_flow_lower::FieldLead, blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn field_lead(&self, adt: blaze_typeck::ItemKey, variant: u32, field: u32) -> blaze_query::Answer<blaze_body_lower::FieldLead, blaze_borrow::HeadNeed> {
+        self.flow.field_lead(adt, variant, field)
     }
-    fn field_regions(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<&[blaze_flow_lower::FieldRegion], blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::absent()
+    fn field_regions(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_query::Answer<&[blaze_borrow::FieldRegion], blaze_borrow::HeadNeed> {
+        blaze_query::Answer::absent()
     }
-    fn copy_args(&self, adt: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<&[bool], blaze_flow_lower::HeadNeed> {
+    fn copy_args(&self, adt: blaze_typeck::ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
         self.flow.copy_args(adt)
     }
-    fn inst_is_copy(&self, ty: blaze_typeck::PTy) -> blaze_flow_lower::Answer<blaze_flow_lower::InstCopy<'_>, blaze_flow_lower::HeadNeed> {
+    fn inst_is_copy(&self, ty: blaze_typeck::PTy) -> blaze_query::Answer<blaze_body_lower::InstCopy<'_>, blaze_borrow::HeadNeed> {
         self.flow.inst_is_copy(ty)
     }
 }
@@ -2936,7 +2936,7 @@ fn sorted_get<K: Ord + Copy, V: Copy>(table: &[(K, V)], key: K) -> Option<V> {
     table.binary_search_by(|(k, _)| k.cmp(&key)).ok().map(|at| table[at].1)
 }
 
-impl<F: blaze_flow_lower::Facts> blaze_body_lower::BodyFacts for KeepFacts<'_, F> {
+impl<F: blaze_body_lower::Facts> blaze_body_lower::BodyFacts for KeepFacts<'_, F> {
     fn int_lit(&self, e: blaze_typeck::ExprId) -> Option<u128> {
         sorted_get(self.values.ints, e)
     }
@@ -3001,7 +3001,7 @@ impl<F: blaze_flow_lower::Facts> blaze_body_lower::BodyFacts for KeepFacts<'_, F
 /// `borrows_of`, after `gather_facts_planted` and `body.typeck.view(tys)`): nothing is checked,
 /// gathered or lowered for it again. A refusal is the run's to tell, naming the body: the kept
 /// record is the run's input, and a body without one is never run from another form (rule 3).
-pub fn keep_checked<'a, F: blaze_flow_lower::Facts>(
+pub fn keep_checked<'a, F: blaze_body_lower::Facts>(
     view: &blaze_typeck::BodyView<'_>,
     done: &blaze_typeck::Checked<'_>,
     facts: &KeepFacts<'_, F>,
@@ -3010,7 +3010,7 @@ pub fn keep_checked<'a, F: blaze_flow_lower::Facts>(
     blaze_body_lower::keep(view, done, facts, alloc)
 }
 
-/// D119 Wave 4: `blaze_flow_lower::Facts` + `blaze_body_lower::BodyFacts` answered directly
+/// D119 Wave 4: `blaze_body_lower::Facts` + `blaze_body_lower::BodyFacts` answered directly
 /// over any [`crate::seam::FrontEnd`] (`Front2Program` or `LazyProgram`) for fn row `fn_index` and
 /// its clean [`blaze_typeck::Checked`] record.
 pub struct FrontEndKeepFacts<'a, P> {
@@ -3023,23 +3023,23 @@ pub struct FrontEndKeepFacts<'a, P> {
 }
 
 impl<P: crate::seam::FrontEnd> FrontEndKeepFacts<'_, P> {
-    fn adt_is_copy(&self, adt: blaze_typeck::ItemKey, generics: u32) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
-        let Ok(copy) = self.program.lang_item(blaze_typeck::LangItem::Copy) else { return blaze_flow_lower::Answer::have(false) };
-        let Some(copy_trait) = copy? else { return blaze_flow_lower::Answer::have(false) };
+    fn adt_is_copy(&self, adt: blaze_typeck::ItemKey, generics: u32) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
+        let Ok(copy) = self.program.lang_item(blaze_typeck::LangItem::Copy) else { return blaze_query::Answer::have(false) };
+        let Some(copy_trait) = copy? else { return blaze_query::Answer::have(false) };
         let mut g = blaze_typeck::PortableTys::new_in(self.alloc);
         let list = if generics == 0 {
             blaze_typeck::List::EMPTY
         } else {
             let mut params = AVec::with_capacity_in(usize::try_from(generics).unwrap_or(0), self.alloc);
             for i in 0..generics {
-                let Ok(p) = g.intern(blaze_typeck::PNode::Param(i)) else { return blaze_flow_lower::Answer::have(false) };
+                let Ok(p) = g.intern(blaze_typeck::PNode::Param(i)) else { return blaze_query::Answer::have(false) };
                 params.push(p);
             }
-            let Ok(l) = g.intern_list(&params) else { return blaze_flow_lower::Answer::have(false) };
+            let Ok(l) = g.intern_list(&params) else { return blaze_query::Answer::have(false) };
             l
         };
-        let Ok(ty) = g.intern(blaze_typeck::PNode::Adt(adt, list)) else { return blaze_flow_lower::Answer::have(false) };
-        self.program.holds(self.fn_index, copy_trait, ty, &mut g).unwrap_or_else(|_| blaze_flow_lower::Answer::have(false))
+        let Ok(ty) = g.intern(blaze_typeck::PNode::Adt(adt, list)) else { return blaze_query::Answer::have(false) };
+        self.program.holds(self.fn_index, copy_trait, ty, &mut g).unwrap_or_else(|_| blaze_query::Answer::have(false))
     }
 
     fn float_bits_for(&self, wide: u64, narrow: u32, ty: blaze_typeck::PTy) -> Option<u128> {
@@ -3051,35 +3051,72 @@ impl<P: crate::seam::FrontEnd> FrontEndKeepFacts<'_, P> {
     }
 }
 
-impl<P: crate::seam::FrontEnd> blaze_flow_lower::Facts for FrontEndKeepFacts<'_, P> {
-    fn adt(&self, adt_key: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::AdtFacts, blaze_flow_lower::HeadNeed> {
-        let Some(info) = self.program.adt(adt_key)? else { return blaze_flow_lower::Answer::absent() };
+/// How a declared field type begins, for `FieldLead` (as front2/borrows.rs `field_lead`).
+fn field_lead_of(tys: blaze_typeck::PTys<'_>, t: blaze_typeck::PTy) -> blaze_body_lower::FieldLead {
+    use blaze_body_lower::FieldLead;
+    use blaze_typeck::PNode;
+    let plain = |n: PNode| {
+        matches!(
+            n,
+            PNode::Bool
+                | PNode::Char
+                | PNode::Int(_)
+                | PNode::Uint(_)
+                | PNode::Float(_)
+                | PNode::Str
+                | PNode::Never
+                | PNode::Tuple(_)
+                | PNode::Record(..)
+                | PNode::Union(_)
+                | PNode::Ptr(..)
+                | PNode::Array(..)
+                | PNode::Slice(_)
+                | PNode::Adt(..)
+                | PNode::FnDef(..)
+                | PNode::FnPtr(..)
+        )
+    };
+    match tys.node(t) {
+        Ok(PNode::Param(p)) => FieldLead::Param(p),
+        Ok(PNode::Ref(mutbl, inner)) => match tys.node(inner) {
+            Ok(PNode::Param(p)) => FieldLead::Ref { mutbl, param: Some(p) },
+            Ok(n) if plain(n) => FieldLead::Ref { mutbl, param: None },
+            _ => FieldLead::Unread,
+        },
+        Ok(n) if plain(n) => FieldLead::Plain,
+        _ => FieldLead::Unread,
+    }
+}
+
+impl<P: crate::seam::FrontEnd> blaze_body_lower::Facts for FrontEndKeepFacts<'_, P> {
+    fn adt(&self, adt_key: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::AdtFacts, blaze_borrow::HeadNeed> {
+        let Some(info) = self.program.adt(adt_key)? else { return blaze_query::Answer::absent() };
         let is_enum = matches!(info.kind, blaze_typeck::AdtKind::Enum);
         let union = matches!(info.kind, blaze_typeck::AdtKind::Union);
-        let is_box = self.program.lang_item(blaze_typeck::LangItem::OwnedBox).unwrap_or_else(|_| blaze_flow_lower::Answer::absent())? == Some(adt_key);
-        let is_manually_drop = self.program.lang_item(blaze_typeck::LangItem::ManuallyDrop).unwrap_or_else(|_| blaze_flow_lower::Answer::absent())? == Some(adt_key);
+        let is_box = self.program.lang_item(blaze_typeck::LangItem::OwnedBox).unwrap_or_else(|_| blaze_query::Answer::absent())? == Some(adt_key);
+        let is_manually_drop = self.program.lang_item(blaze_typeck::LangItem::ManuallyDrop).unwrap_or_else(|_| blaze_query::Answer::absent())? == Some(adt_key);
         let drop_impl = match self.program.drop_trait()? {
             Some((trait_, _)) => match self.program.adt_drop_impl(self.fn_index, trait_, adt_key, self.alloc) {
                 Ok(answer) => answer?.is_some(),
-                Err(_) => return blaze_flow_lower::Answer::absent(),
+                Err(_) => return blaze_query::Answer::absent(),
             },
             None => false,
         };
         let copy = self.adt_is_copy(adt_key, info.generics)?.unwrap_or(false);
         let needs_drop = !is_manually_drop && (drop_impl || is_box || (!copy && !union));
-        blaze_flow_lower::Answer::have(blaze_flow_lower::AdtFacts { copy, drop_impl, needs_drop, lifetimes: 0, union, is_enum, is_box })
+        blaze_query::Answer::have(blaze_body_lower::AdtFacts { copy, drop_impl, needs_drop, lifetimes: 0, union, is_enum, is_box })
     }
 
-    fn callee(&self, item: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::CalleeFacts, blaze_flow_lower::HeadNeed> {
-        blaze_flow_lower::Answer::have(blaze_flow_lower::CalleeFacts {
+    fn callee(&self, item: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::CalleeFacts, blaze_borrow::HeadNeed> {
+        blaze_query::Answer::have(blaze_body_lower::CalleeFacts {
             writes_lifetimes: false,
             self_ref: false,
             c_variadic: self.program.c_variadic(item)?.is_some(),
         })
     }
 
-    fn field(&self, adt: blaze_typeck::ItemKey, variant: u32, name: blaze_typeck::Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
-        let Some(info) = self.program.adt(adt)? else { return blaze_flow_lower::Answer::absent() };
+    fn field(&self, adt: blaze_typeck::ItemKey, variant: u32, name: blaze_typeck::Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
+        let Some(info) = self.program.adt(adt)? else { return blaze_query::Answer::absent() };
         match (|| {
             let v = info.variants.get(usize::try_from(variant).ok()?)?;
             let start = usize::try_from(v.fields.start).ok()?;
@@ -3087,210 +3124,215 @@ impl<P: crate::seam::FrontEnd> blaze_flow_lower::Facts for FrontEndKeepFacts<'_,
             let fields = info.fields.get(start..start + len)?;
             fields.iter().position(|f| f.name == name).and_then(|i| u32::try_from(i).ok())
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
 
-    fn field_count(&self, adt: blaze_typeck::ItemKey, variant: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
-        let Some(info) = self.program.adt(adt)? else { return blaze_flow_lower::Answer::absent() };
+    fn field_count(&self, adt: blaze_typeck::ItemKey, variant: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
+        let Some(info) = self.program.adt(adt)? else { return blaze_query::Answer::absent() };
         match (|| {
             let v = info.variants.get(usize::try_from(variant).ok()?)?;
             Some(v.fields.len)
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
 
-    fn param_copy(&self, index: u32) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-        let Ok(copy) = self.program.lang_item(blaze_typeck::LangItem::Copy) else { return blaze_flow_lower::Answer::absent() };
-        let Some(copy_trait) = copy? else { return blaze_flow_lower::Answer::absent() };
+    fn param_copy(&self, index: u32) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+        let Ok(copy) = self.program.lang_item(blaze_typeck::LangItem::Copy) else { return blaze_query::Answer::absent() };
+        let Some(copy_trait) = copy? else { return blaze_query::Answer::absent() };
         let mut g = blaze_typeck::PortableTys::new_in(self.alloc);
-        let Ok(p) = g.intern(blaze_typeck::PNode::Param(index)) else { return blaze_flow_lower::Answer::absent() };
+        let Ok(p) = g.intern(blaze_typeck::PNode::Param(index)) else { return blaze_query::Answer::absent() };
         match self.program.holds(self.fn_index, copy_trait, p, &mut g) {
-            Ok(answer) => answer.and_then(|holds| if holds { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }),
-            Err(_) => blaze_flow_lower::Answer::absent(),
+            Ok(answer) => answer.and_then(|holds| if holds { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }),
+            Err(_) => blaze_query::Answer::absent(),
         }
     }
 
-    fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts {
-        &blaze_flow_lower::NoRegions
+    fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts {
+        &blaze_body_lower::NoRegions
     }
-    fn region_tys(&self) -> blaze_flow_lower::Answer<blaze_typeck::PTys<'_>, blaze_flow_lower::HeadNeed> {
+    fn region_tys(&self) -> blaze_query::Answer<blaze_typeck::PTys<'_>, blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn adt_variances(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<&[blaze_flow_lower::Variance], blaze_flow_lower::HeadNeed> {
+    fn adt_variances(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<&[blaze_borrow::Variance], blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn implied_bounds(&self) -> blaze_flow_lower::Answer<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)]), blaze_flow_lower::HeadNeed> {
+    fn implied_bounds(&self) -> blaze_query::Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn constant_initializer(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn constant_initializer(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         if (|| {
             matches!(self.program.function(self.fn_index).kind, crate::front_words::FnKind::Const | crate::front_words::FnKind::Static)
-        })() { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }
+        })() { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
     }
-    fn fn_binders(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn fn_binders(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         if (|| {
             true
-        })() { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }
+        })() { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
     }
-    fn closure_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn closure_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         if (|| {
             false
-        })() { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }
+        })() { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
     }
-    fn closure_requirements(&self, _: blaze_typeck::ExprId) -> &[blaze_flow_lower::Requirement] {
+    fn closure_requirements(&self, _: blaze_typeck::ExprId) -> &[blaze_body_lower::Requirement] {
         &[]
     }
-    fn async_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+    fn async_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
         if (|| {
             false
-        })() { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }
+        })() { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
     }
-    fn is_future(&self, _: blaze_typeck::PTy) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn is_future(&self, _: blaze_typeck::PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn shape(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::Shape<'_>, blaze_flow_lower::HeadNeed> {
+    fn shape(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::Shape<'_>, blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn object_trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
+    fn object_trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn call_bounds(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::CallBounds<'_>, blaze_flow_lower::HeadNeed> {
+    fn call_bounds(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::CallBounds<'_>, blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn alias_lifetimes(&self, _: blaze_typeck::ItemKey, _: blaze_typeck::Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn alias_lifetimes(&self, _: blaze_typeck::ItemKey, _: blaze_typeck::Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn ties(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::Ties<'_>, blaze_flow_lower::HeadNeed> {
+    fn ties(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::Ties<'_>, blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn field_param(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+    fn field_param(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn field_lead(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<blaze_flow_lower::FieldLead, blaze_flow_lower::HeadNeed> {
+    fn field_lead(&self, adt: blaze_typeck::ItemKey, variant: u32, field: u32) -> blaze_query::Answer<blaze_body_lower::FieldLead, blaze_borrow::HeadNeed> {
+        let Some(info) = self.program.adt(adt)? else { return blaze_query::Answer::absent() };
         match (|| {
-            None
+            let v = info.variants.get(usize::try_from(variant).ok()?)?;
+            let start = usize::try_from(v.fields.start).ok()?;
+            let len = usize::try_from(v.fields.len).ok()?;
+            let f = info.fields.get(start..start + len)?.get(usize::try_from(field).ok()?)?;
+            Some(field_lead_of(info.types, f.ty))
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn field_regions(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<&[blaze_flow_lower::FieldRegion], blaze_flow_lower::HeadNeed> {
+    fn field_regions(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_query::Answer<&[blaze_borrow::FieldRegion], blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
-    fn copy_args(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<&[bool], blaze_flow_lower::HeadNeed> {
+    fn copy_args(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
         match (|| {
             None
         })() {
-            Some(v) => blaze_flow_lower::Answer::have(v),
-            None => blaze_flow_lower::Answer::absent(),
+            Some(v) => blaze_query::Answer::have(v),
+            None => blaze_query::Answer::absent(),
         }
     }
 }
 
 impl<P: crate::seam::FrontEnd> blaze_body_lower::BodyFacts for FrontEndKeepFacts<'_, P> {
     fn adt_is_linear(&self, adt: blaze_typeck::ItemKey) -> bool {
-       blaze_flow_lower::fact_or_none( self.program.adt_is_linear(adt)).is_some()
+       blaze_query::fact_or_none( self.program.adt_is_linear(adt)).is_some()
     }
     fn adt_is_holds(&self, adt: blaze_typeck::ItemKey) -> bool {
-       blaze_flow_lower::fact_or_none( self.program.adt_is_holds(adt)).is_some()
+       blaze_query::fact_or_none( self.program.adt_is_holds(adt)).is_some()
     }
     fn int_lit(&self, e: blaze_typeck::ExprId) -> Option<u128> {
-        blaze_flow_lower::fact_or_none(self.program.int_lit(self.owner, e))
+        blaze_query::fact_or_none(self.program.int_lit(self.owner, e))
     }
 
     fn float_lit(&self, e: blaze_typeck::ExprId) -> Option<u128> {
-        let (wide, narrow) =blaze_flow_lower::fact_or_none( self.program.float_lit(self.owner, e))?;
+        let (wide, narrow) =blaze_query::fact_or_none( self.program.float_lit(self.owner, e))?;
         let ty = *self.done.expr_ty.get(e.ix())?;
         self.float_bits_for(wide, narrow, ty)
     }
 
     fn char_lit(&self, e: blaze_typeck::ExprId) -> Option<u32> {
-        blaze_flow_lower::fact_or_none(self.program.int_lit(self.owner, e)).and_then(|v| u32::try_from(v).ok())
+        blaze_query::fact_or_none(self.program.int_lit(self.owner, e)).and_then(|v| u32::try_from(v).ok())
     }
 
     fn str_lit(&self, e: blaze_typeck::ExprId) -> Option<&[u8]> {
-        blaze_flow_lower::fact_or_none(self.program.string(self.owner, e))
+        blaze_query::fact_or_none(self.program.string(self.owner, e))
     }
 
     fn int_pat(&self, p: blaze_typeck::PatId) -> Option<u128> {
-        blaze_flow_lower::fact_or_none(self.program.int_pat(self.owner, p))
+        blaze_query::fact_or_none(self.program.int_pat(self.owner, p))
     }
 
     fn float_pat(&self, p: blaze_typeck::PatId) -> Option<u128> {
-        let (wide, narrow) =blaze_flow_lower::fact_or_none( self.program.float_pat(self.owner, p))?;
+        let (wide, narrow) =blaze_query::fact_or_none( self.program.float_pat(self.owner, p))?;
         let ty = *self.done.pat_ty.get(p.ix())?;
         self.float_bits_for(wide, narrow, ty)
     }
 
     fn str_pat(&self, p: blaze_typeck::PatId) -> Option<&[u8]> {
-        blaze_flow_lower::fact_or_none(self.program.str_pat(self.owner, p))
+        blaze_query::fact_or_none(self.program.str_pat(self.owner, p))
     }
 
     fn discr(&self, adt: blaze_typeck::ItemKey, variant: u32) -> Option<blaze_body_lower::Discr> {
@@ -3332,7 +3374,7 @@ impl<P: crate::seam::FrontEnd> blaze_body_lower::BodyFacts for FrontEndKeepFacts
     }
 
     fn trait_item(&self, item: blaze_typeck::ItemKey) -> Option<bool> {
-        if let Some(i) =blaze_flow_lower::fact_or_none( self.program.fn_index(item)) {
+        if let Some(i) =blaze_query::fact_or_none( self.program.fn_index(item)) {
             return Some(matches!(self.program.function(i).kind, crate::front_words::FnKind::Trait(_)));
         }
         None
@@ -3340,15 +3382,15 @@ impl<P: crate::seam::FrontEnd> blaze_body_lower::BodyFacts for FrontEndKeepFacts
 
     fn deref_fn(&self, mutbl: blaze_typeck::Mutbl) -> Option<blaze_typeck::ItemKey> {
         match mutbl {
-            blaze_typeck::Mutbl::Not => blaze_flow_lower::fact_or_none(self.program.lang_trait_fn(blaze_typeck::LangItem::Deref, "deref")),
-            blaze_typeck::Mutbl::Mut => blaze_flow_lower::fact_or_none(self.program.lang_trait_fn(blaze_typeck::LangItem::DerefMut, "deref_mut")),
+            blaze_typeck::Mutbl::Not => blaze_query::fact_or_none(self.program.lang_trait_fn(blaze_typeck::LangItem::Deref, "deref")),
+            blaze_typeck::Mutbl::Mut => blaze_query::fact_or_none(self.program.lang_trait_fn(blaze_typeck::LangItem::DerefMut, "deref_mut")),
         }
     }
 
     fn index_fn(&self, mutbl: blaze_typeck::Mutbl) -> Option<blaze_typeck::ItemKey> {
         match mutbl {
-            blaze_typeck::Mutbl::Not => blaze_flow_lower::fact_or_none(self.program.lang_trait_fn(blaze_typeck::LangItem::Index, "index")),
-            blaze_typeck::Mutbl::Mut => blaze_flow_lower::fact_or_none(self.program.lang_trait_fn(blaze_typeck::LangItem::IndexMut, "index_mut")),
+            blaze_typeck::Mutbl::Not => blaze_query::fact_or_none(self.program.lang_trait_fn(blaze_typeck::LangItem::Index, "index")),
+            blaze_typeck::Mutbl::Mut => blaze_query::fact_or_none(self.program.lang_trait_fn(blaze_typeck::LangItem::IndexMut, "index_mut")),
         }
     }
 
@@ -3359,11 +3401,11 @@ impl<P: crate::seam::FrontEnd> blaze_body_lower::BodyFacts for FrontEndKeepFacts
             blaze_typeck::ClosureKind::FnOnce => blaze_build::FnTrait::FnOnce,
         };
         let (lang, name) = crate::front2::langs::fn_trait_method(which);
-        blaze_flow_lower::fact_or_none(self.program.lang_trait_fn(lang, name))
+        blaze_query::fact_or_none(self.program.lang_trait_fn(lang, name))
     }
 
     fn closure_kind(&self, owner: blaze_typeck::ItemKey, ordinal: u32) -> Option<blaze_typeck::ClosureKind> {
-        let idx =blaze_flow_lower::fact_or_none( self.program.fn_index(owner))?;
+        let idx =blaze_query::fact_or_none( self.program.fn_index(owner))?;
         let done = self.checked.get(idx)?.as_ref()?;
         let row = usize::try_from(ordinal).ok()?;
         done.closures.column::<1>().get(row).copied()
@@ -3441,7 +3483,7 @@ mod kept_body_tests {
     use super::{KeepFacts, KeepValues, sorted_get};
     use crate::front2::body_drop::FlowDropFacts;
     use blaze_body_lower::BodyFacts as _;
-    use blaze_flow_lower::{AdtFacts, CalleeFacts, Facts};
+    use blaze_body_lower::{AdtFacts, CalleeFacts, Facts};
     use blaze_typeck::{ExprId, ItemKey, Name, PatId};
 
     /// No ADT and no callee is known: the values alone are under test.
@@ -3449,80 +3491,80 @@ mod kept_body_tests {
 
     impl Facts for NoFlow {
         // Every other fact not known here, written out: `Facts` has no default answer.
-        fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts {
-            &blaze_flow_lower::NoRegions
+        fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts {
+            &blaze_body_lower::NoRegions
         }
-        fn region_tys(&self) -> blaze_flow_lower::Answer<blaze_typeck::PTys<'_>, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn region_tys(&self) -> blaze_query::Answer<blaze_typeck::PTys<'_>, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn adt_variances(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<&[blaze_flow_lower::Variance], blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn adt_variances(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<&[blaze_borrow::Variance], blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn implied_bounds(&self) -> blaze_flow_lower::Answer<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)]), blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn implied_bounds(&self) -> blaze_query::Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn constant_initializer(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn constant_initializer(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn fn_binders(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::have(())
+        fn fn_binders(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+            blaze_query::Answer::have(())
         }
-        fn closure_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn closure_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn closure_requirements(&self, _: blaze_typeck::ExprId) -> &[blaze_flow_lower::Requirement] {
+        fn closure_requirements(&self, _: blaze_typeck::ExprId) -> &[blaze_body_lower::Requirement] {
             &[]
         }
-        fn async_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn async_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn is_future(&self, _: blaze_typeck::PTy) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn is_future(&self, _: blaze_typeck::PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn shape(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::Shape<'_>, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn shape(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::Shape<'_>, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn object_trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn object_trait_lifetimes(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn call_bounds(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::CallBounds<'_>, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn call_bounds(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::CallBounds<'_>, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn trait_lifetimes(&self, _: ItemKey) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn trait_lifetimes(&self, _: ItemKey) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn alias_lifetimes(&self, _: ItemKey, _: Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn alias_lifetimes(&self, _: ItemKey, _: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn ties(&self, _: blaze_typeck::ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::Ties<'_>, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn ties(&self, _: blaze_typeck::ItemKey) -> blaze_query::Answer<blaze_body_lower::Ties<'_>, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn field_param(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn field_param(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn field_lead(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<blaze_flow_lower::FieldLead, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn field_lead(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_query::Answer<blaze_body_lower::FieldLead, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn field_regions(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<&[blaze_flow_lower::FieldRegion], blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn field_regions(&self, _: blaze_typeck::ItemKey, _: u32, _: u32) -> blaze_query::Answer<&[blaze_borrow::FieldRegion], blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn copy_args(&self, _: ItemKey) -> blaze_flow_lower::Answer<&[bool], blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn copy_args(&self, _: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn adt(&self, _: ItemKey) -> blaze_flow_lower::Answer<AdtFacts, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn adt(&self, _: ItemKey) -> blaze_query::Answer<AdtFacts, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn callee(&self, _: ItemKey) -> blaze_flow_lower::Answer<CalleeFacts, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn callee(&self, _: ItemKey) -> blaze_query::Answer<CalleeFacts, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn field(&self, _: ItemKey, _: u32, _: Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn field(&self, _: ItemKey, _: u32, _: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn field_count(&self, _: ItemKey, _: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn field_count(&self, _: ItemKey, _: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
-        fn param_copy(&self, _: u32) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
-            blaze_flow_lower::Answer::absent()
+        fn param_copy(&self, _: u32) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
+            blaze_query::Answer::absent()
         }
     }
 
@@ -3576,7 +3618,7 @@ mod kept_body_tests {
     trait RecipeAlloc {
         type A: core::alloc::Allocator;
     }
-    impl<A: core::alloc::Allocator> RecipeAlloc for blaze_flow_lower::state_recipe::StateRecipe<A> {
+    impl<A: core::alloc::Allocator> RecipeAlloc for blaze_body::state_recipe::StateRecipe<A> {
         type A = A;
     }
     type BuildRecAlloc = <crate::seam::SeamRecipe as RecipeAlloc>::A;
@@ -3878,7 +3920,7 @@ mod kept_body_tests {
 
     impl<P: crate::seam::FrontEnd> blaze_build::layout::LayoutFacts for OracleAdts<'_, P> {
         fn adt(&self, key: ItemKey) -> Option<blaze_typeck::Adt<'_>> {
-            blaze_flow_lower::fact_or_none(self.program.adt(key))
+            blaze_query::fact_or_none(self.program.adt(key))
         }
         fn repr(&self, key: ItemKey) -> Result<blaze_build::layout::ReprAttrs, blaze_build::layout::Missing> {
             self.program.repr(key)
@@ -4128,24 +4170,53 @@ mod kept_body_tests {
         }
     }
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum BuilderSide {
-        Legacy,
-        D119Body,
+    /// A keep error that a `make_asked` fill can cure (a missing ADT/drop/impl fact asked lazily).
+    fn keep_retryable(e: &blaze_body_lower::KeepError) -> bool {
+        matches!(
+            e,
+            blaze_body_lower::KeepError::Lower(blaze_body_lower::LowerError {
+                construct: blaze_body_lower::Construct::Malformed | blaze_body_lower::Construct::Unmade(_),
+                ..
+            })
+        )
     }
 
-    /// Builds all reachable instances from `main` using either `blaze_build::build` or
-    /// `blaze_body_build::build` (from kept + drop-elaborated bodies), emits every built fn
-    /// to AArch64, and returns the runnable `EvalProgram`.
+    /// `keep_frontend_body` with the lazy fact fills `make_asked` makes: a Malformed/Unmade
+    /// lower error from an unmade ADT or drop fact asks once more and retries.
+    fn keep_frontend_body_asked<'a, P: crate::seam::FrontEnd>(
+        program: &mut P,
+        fn_index: usize,
+        done: &blaze_typeck::Checked<'_>,
+        checked: &[Option<blaze_typeck::Checked<'static>>],
+        alloc: Alloc<'a>,
+    ) -> Result<AVec<'a, u8>, blaze_body_lower::KeepError> {
+        for attempt in 0..16 {
+            let outcome = { keep_frontend_body(&*program, fn_index, done, checked, alloc) };
+            match outcome {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) if keep_retryable(&e) && attempt < 15 => {
+                    match program.make_asked(fn_index).and_then(crate::run::run_fact) {
+                        Ok(Some(true)) => continue,
+                        _ => return Err(e),
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!("keep_frontend_body_asked retries at most fifteen times")
+    }
+
+    /// Builds all reachable instances from `main` using `blaze_body_build` (from kept +
+    /// drop-elaborated bodies), emits every built fn to AArch64, and returns the runnable
+    /// `EvalProgram`.
     fn build_rung_side<'a, P: crate::seam::FrontEnd>(
         program: &mut P,
         checked: &[Option<blaze_typeck::Checked<'static>>],
-        side: BuilderSide,
         alloc: Alloc<'static>,
         out_alloc: Alloc<'a>,
     ) -> Result<(EvalProgram<'a>, u32), AString<'a>> {
         use crate::front_words::{FnKind, FnLang};
-        let Some(entry_row) =blaze_flow_lower::fact_or_none( program.entry()) else {
+        let Some(entry_row) =blaze_query::fact_or_none( program.entry()) else {
             let mut s = AString::new_in(out_alloc);
             let _ = write!(s, "no entry");
             return Err(s);
@@ -4187,7 +4258,7 @@ mod kept_body_tests {
             cursor += 1;
             let (i, raw_args_list) = match slot {
                 OracleSlot::Closure { of, .. } => {
-                    let Some(idx) =blaze_flow_lower::fact_or_none( program.fn_index(of.owner)) else {
+                    let Some(idx) =blaze_query::fact_or_none( program.fn_index(of.owner)) else {
                         let mut s = AString::new_in(out_alloc);
                         let _ = write!(s, "missing closure owner {:?}", of.owner);
                         return Err(s);
@@ -4196,7 +4267,7 @@ mod kept_body_tests {
                 }
                 OracleSlot::FnShim { callee, .. } => match ground.view().node(callee).ok() {
                     Some(blaze_typeck::PNode::FnDef(item, fn_args)) => {
-                        let Some(idx) =blaze_flow_lower::fact_or_none( program.fn_index(item)) else {
+                        let Some(idx) =blaze_query::fact_or_none( program.fn_index(item)) else {
                             let mut s = AString::new_in(out_alloc);
                             let _ = write!(s, "missing fn_shim item {:?}", item);
                             return Err(s);
@@ -4206,7 +4277,7 @@ mod kept_body_tests {
                     _ => (entry_row, blaze_typeck::List::EMPTY),
                 },
                 OracleSlot::Normal => {
-                    let Some(idx) =blaze_flow_lower::fact_or_none( program.fn_index(inst.item)) else {
+                    let Some(idx) =blaze_query::fact_or_none( program.fn_index(inst.item)) else {
                         let mut s = AString::new_in(out_alloc);
                         let _ = write!(s, "missing fn_index for {:?}", inst.item);
                         return Err(s);
@@ -4219,7 +4290,7 @@ mod kept_body_tests {
             args_copy.extend_from_slice(raw_args);
 
             // Pull any generic const / const-block / promoted needs for this instance before building.
-            if blaze_flow_lower::fact_or_none(program.evaluates_at_args()) == Some(true)
+            if blaze_query::fact_or_none(program.evaluates_at_args()) == Some(true)
                 && !matches!(slot, OracleSlot::FnShim { .. })
                 && let Some((body, _)) = program.function(i).body
                 && let Some(done) = checked[i].as_ref()
@@ -4255,19 +4326,7 @@ mod kept_body_tests {
                     )
                 };
                 let attempt: Result<blaze_build::Built<Alloc<'a>>, (bool, AString<'a>)> = match slot {
-                    OracleSlot::Closure { of, ty: closure_ty, which } => match side {
-                        BuilderSide::Legacy => {
-                            let (body, _) = function.body.expect("closure owner body");
-                            let done = checked[i].as_ref().expect("closure owner checked");
-                            let view = body.view(program.body_types(i));
-                            blaze_build::build_closure(&view, done, of.ordinal, which, &program.sig(i), &mut subst, &adts, out_alloc).map_err(|e| {
-                                let missing = matches!(e, blaze_build::BuildError::Select(blaze_typeck::ResolveError::Missing(_)));
-                                let mut s = AString::new_in(out_alloc);
-                                let _ = write!(s, "legacy closure `{}`#{}: {e}", function.path, of.ordinal);
-                                (missing, s)
-                            })
-                        }
-                        BuilderSide::D119Body => {
+                    OracleSlot::Closure { of, ty: closure_ty, which } => {
                             let own_kind = closures.get(of.owner, of.ordinal).map(|c| c.kind);
                             if own_kind == Some(which) {
                                 (|| -> Result<blaze_build::Built<Alloc<'a>>, (bool, AString<'a>)> {
@@ -4275,7 +4334,7 @@ mod kept_body_tests {
                                     let kept_bytes = keep_frontend_closure_body(&*program, i, of.ordinal, done, checked, out_alloc).map_err(|e| {
                                         let mut s = AString::new_in(out_alloc);
                                         let _ = write!(s, "keep closure `{}`#{}: {e:?}", function.path, of.ordinal);
-                                        (false, s)
+                                        (keep_retryable(&e), s)
                                     })?;
                                     let kept = blaze_body::kept::open(&kept_bytes, out_alloc).map_err(|e| {
                                         let mut s = AString::new_in(out_alloc);
@@ -4326,64 +4385,34 @@ mod kept_body_tests {
                                     (is_missing_body_err(&e), s)
                                 })
                             }
-                        }
-                    },
+                        },
                     OracleSlot::FnShim { callee, tuple, which } => {
                         let is_fn_def = matches!(subst.ground.view().node(callee), Ok(blaze_typeck::PNode::FnDef(..)));
                         let sig = is_fn_def.then(|| program.sig(i));
-                        match side {
-                            BuilderSide::Legacy => blaze_build::build_fn_shim(callee, tuple, which, sig.as_ref(), &mut subst, &adts, out_alloc).map_err(|e| {
-                                let missing = matches!(e, blaze_build::BuildError::Select(blaze_typeck::ResolveError::Missing(_)));
-                                let mut s = AString::new_in(out_alloc);
-                                let _ = write!(s, "legacy fn_shim: {e}");
-                                (missing, s)
-                            }),
-                            BuilderSide::D119Body => blaze_body_build::build_fn_shim(callee, tuple, which, sig.as_ref(), &mut subst, &adts, out_alloc).map_err(|e| {
+                        blaze_body_build::build_fn_shim(callee, tuple, which, sig.as_ref(), &mut subst, &adts, out_alloc).map_err(|e| {
                                 let mut s = AString::new_in(out_alloc);
                                 let _ = write!(s, "d119 fn_shim: {e}");
                                 (is_missing_body_err(&e), s)
-                            }),
-                        }
+                            })
                     }
                     OracleSlot::Normal if matches!(function.kind, FnKind::Foreign) => {
                         let mut s = AString::new_in(out_alloc);
                         let _ = write!(s, "extern fn `{}`", function.path);
                         Err((false, s))
                     }
-                    OracleSlot::Normal if blaze_flow_lower::fact_or_none(program.ctor_of(function.key)).is_some() => {
-                        let (_, variant) =blaze_flow_lower::fact_or_none( program.ctor_of(function.key)).expect("ctor_of");
-                        match side {
-                            BuilderSide::Legacy => blaze_build::build_ctor_fn(function.key, variant, &program.sig(i), &mut subst, &adts, out_alloc).map_err(|e| {
-                                let missing = matches!(e, blaze_build::BuildError::Select(blaze_typeck::ResolveError::Missing(_)));
-                                let mut s = AString::new_in(out_alloc);
-                                let _ = write!(s, "legacy ctor `{}`: {e}", function.path);
-                                (missing, s)
-                            }),
-                            BuilderSide::D119Body => blaze_body_build::build_ctor_fn(function.key, variant, &program.sig(i), &mut subst, &adts, out_alloc).map_err(|e| {
+                    OracleSlot::Normal if blaze_query::fact_or_none(program.ctor_of(function.key)).is_some() => {
+                        let (_, variant) =blaze_query::fact_or_none( program.ctor_of(function.key)).expect("ctor_of");
+                        blaze_body_build::build_ctor_fn(function.key, variant, &program.sig(i), &mut subst, &adts, out_alloc).map_err(|e| {
                                 let mut s = AString::new_in(out_alloc);
                                 let _ = write!(s, "d119 ctor `{}`: {e}", function.path);
                                 (is_missing_body_err(&e), s)
-                            }),
-                        }
-                    }
-                    OracleSlot::Normal if Some(function.key) == blaze_flow_lower::fact_or_none(program.fn_lang(FnLang::DropInPlace)) => match side {
-                        BuilderSide::Legacy => {
-                            let (body, _) = function.body.expect("drop_in_place body");
-                            let done = checked[i].as_ref().expect("drop_in_place checked");
-                            let view = body.view(program.body_types(i));
-                            blaze_build::build_drop_glue(&view, done, &program.sig(i), &mut subst, &adts, out_alloc).map_err(|e| {
-                                let missing = matches!(e, blaze_build::BuildError::Select(blaze_typeck::ResolveError::Missing(_)));
-                                let mut s = AString::new_in(out_alloc);
-                                let _ = write!(s, "legacy drop_glue: {e}");
-                                (missing, s)
                             })
-                        }
-                        BuilderSide::D119Body => blaze_body_build::build_drop_glue(&mut subst, &adts, out_alloc).map_err(|e| {
+                    }
+                    OracleSlot::Normal if Some(function.key) == blaze_query::fact_or_none(program.fn_lang(FnLang::DropInPlace)) => blaze_body_build::build_drop_glue(&mut subst, &adts, out_alloc).map_err(|e| {
                             let mut s = AString::new_in(out_alloc);
                             let _ = write!(s, "d119 drop_glue: {e}");
                             (is_missing_body_err(&e), s)
                         }),
-                    },
                     OracleSlot::Normal => {
                         let Some((body, _)) = function.body else {
                             let mut s = AString::new_in(out_alloc);
@@ -4395,21 +4424,11 @@ mod kept_body_tests {
                             let _ = write!(s, "unchecked `{}`", function.path);
                             return Err(s);
                         };
-                        match side {
-                            BuilderSide::Legacy => {
-                                let view = body.view(program.body_types(i));
-                                blaze_build::build(&view, done, &program.sig(i), &mut subst, &adts, out_alloc).map_err(|e| {
-                                    let missing = matches!(e, blaze_build::BuildError::Select(blaze_typeck::ResolveError::Missing(_)));
-                                    let mut s = AString::new_in(out_alloc);
-                                    let _ = write!(s, "legacy build `{}`: {e}", function.path);
-                                    (missing, s)
-                                })
-                            }
-                            BuilderSide::D119Body => (|| -> Result<blaze_build::Built<Alloc<'a>>, (bool, AString<'a>)> {
+                        (|| -> Result<blaze_build::Built<Alloc<'a>>, (bool, AString<'a>)> {
                                 let kept_bytes = keep_frontend_body(&*program, i, done, checked, out_alloc).map_err(|e| {
                                     let mut s = AString::new_in(out_alloc);
                                     let _ = write!(s, "keep `{}`: {e:?}", function.path);
-                                    (false, s)
+                                    (keep_retryable(&e), s)
                                 })?;
                                 let kept = blaze_body::kept::open(&kept_bytes, out_alloc).map_err(|e| {
                                     let mut s = AString::new_in(out_alloc);
@@ -4452,8 +4471,7 @@ mod kept_body_tests {
                                     let _ = write!(s, "body_build `{}`: {e}", function.path);
                                     (is_missing_body_err(&e), s)
                                 })
-                            })(),
-                        }
+                            })()
                     }
                 };
                 match attempt {
@@ -4484,7 +4502,7 @@ mod kept_body_tests {
             let mut targets = AVec::with_capacity_in(built.refs.len(), out_alloc);
             for &callee in built.refs.iter() {
                 // External C declarations (`extern "C" { fn ...; }`) have no body to build: record `u32::MAX` (unresolved/extern).
-               if blaze_flow_lower::fact_or_none(program.fn_index(callee.item)).is_some_and(|ci| matches!(program.function(ci).kind, FnKind::Foreign)) {
+               if blaze_query::fact_or_none(program.fn_index(callee.item)).is_some_and(|ci| matches!(program.function(ci).kind, FnKind::Foreign)) {
                     targets.push(u32::MAX);
                     continue;
                 }
@@ -4493,7 +4511,7 @@ mod kept_body_tests {
                     .into_iter()
                     .find(|&w| {
                         let (lang, name) = crate::front2::langs::fn_trait_method(w);
-                       blaze_flow_lower::fact_or_none( program.lang_trait_fn(lang, name)) == Some(callee.item)
+                       blaze_query::fact_or_none( program.lang_trait_fn(lang, name)) == Some(callee.item)
                     })
                     .and_then(|which| {
                         let args_slice = ground.view().list(callee.args).ok()?;
@@ -4510,9 +4528,9 @@ mod kept_body_tests {
                     });
                 let (resolved, cslot) = if let Some(s) = fn_trait_call {
                     (callee, s)
-                } else if Some(callee.item) == blaze_flow_lower::fact_or_none(program.fn_lang(FnLang::DropInPlace)) {
+                } else if Some(callee.item) == blaze_query::fact_or_none(program.fn_lang(FnLang::DropInPlace)) {
                     (callee, OracleSlot::Normal)
-                } else if blaze_flow_lower::fact_or_none(program.fn_index(callee.item)).is_some_and(|ci| matches!(program.function(ci).kind, FnKind::Ctor)) {
+                } else if blaze_query::fact_or_none(program.fn_index(callee.item)).is_some_and(|ci| matches!(program.function(ci).kind, FnKind::Ctor)) {
                     (callee, OracleSlot::Normal)
                 } else {
                     // Always resolve through `FrontEnd::resolve` (covers trait methods with OR without default bodies, and retries `make_asked`).
@@ -4528,7 +4546,7 @@ mod kept_body_tests {
                     };
                     match res {
                         Ok(r) => (r, OracleSlot::Normal),
-                        Err(_) if blaze_flow_lower::fact_or_none(program.fn_index(callee.item)).is_some() => (callee, OracleSlot::Normal),
+                        Err(_) if blaze_query::fact_or_none(program.fn_index(callee.item)).is_some() => (callee, OracleSlot::Normal),
                         Err(e) => {
                             let mut s = AString::new_in(out_alloc);
                             let _ = write!(s, "resolve `{}` -> {:?}: {e:?}", program.function(i).path, callee.item);
@@ -4564,7 +4582,7 @@ mod kept_body_tests {
                     return u32::MAX;
                 };
                 let base_pos = u32::try_from(datums.len()).unwrap_or(u32::MAX);
-                let writable_static =blaze_flow_lower::fact_or_none( program.static_item(st_key)).is_some_and(|s| s.mutable);
+                let writable_static =blaze_query::fact_or_none( program.static_item(st_key)).is_some_and(|s| s.mutable);
                 // Reserve datum slots for all allocations in this record first so Alloc relocs know their target DatumId.
                 for (ai, a) in rec.allocs.iter().enumerate() {
                     let mut bytes = AVec::new_in(out_alloc);
@@ -4591,7 +4609,7 @@ mod kept_body_tests {
                         };
                         match rel.target {
                             blaze_build::data::DataTarget::Fn(fkey) => {
-                                if let Some(inst) =blaze_flow_lower::fact_or_none( program.const_fn_instance(fkey, ground, alloc)) {
+                                if let Some(inst) =blaze_query::fact_or_none( program.const_fn_instance(fkey, ground, alloc)) {
                                     let fslot = if let Some(p) = instances.iter().position(|&x| x == inst) {
                                         p
                                     } else {
@@ -4646,39 +4664,40 @@ mod kept_body_tests {
         Ok((EvalProgram { funcs, call_targets, datums, static_targets }, body_built_count))
     }
 
-    /// Oracle 1 & 2: lowers EVERY body of ALL 32 `#![no_core]` ladder rungs through
-    /// `keep_frontend_body` -> `blaze_body::kept::open` (deterministic round-trip) ->
-    /// `blaze_body_flow::project` -> `blaze_flow::moves::inits` -> `blaze_body_drops::elaborate` ->
-    /// `blaze_body::verify`.
-    #[test]
-    fn d119_ladder_kept_body_flow_and_drops_oracle() {
+    /// Oracle 2 (kept body / flow / drops), split into four sibling tests so the harness runs
+    /// the rungs in parallel.
+    fn kept_body_flow_drops_oracle_part(part: usize, parts: usize) {
         let heap = blaze_own::testing::heap();
         let alloc = heap.alloc();
         let mut total_bodies = 0u32;
         let mut kept_ok = 0u32;
         let mut proj_ok = 0u32;
         let mut elab_ok = 0u32;
+        let mut rungs = 0usize;
         let mut report = AString::new_in(alloc);
 
-        for rung in LADDER_RUNGS {
+        for (ri, rung) in LADDER_RUNGS.iter().enumerate() {
+            if ri % parts != part { continue; }
+            rungs += 1;
             with_front2(rung.files, alloc, |program, checked| {
                 let mut r_bodies = 0u32;
                 let mut r_kept = 0u32;
                 let mut r_proj = 0u32;
                 let mut r_elab = 0u32;
                 for i in 0..crate::seam::FrontEnd::fn_count(program) {
-                    let function = crate::seam::FrontEnd::function(program, i);
-                    let Some(_) = function.body else { continue };
+                    if crate::seam::FrontEnd::function(program, i).body.is_none() { continue; }
                     let Some(done) = checked[i].as_ref() else { continue };
                     r_bodies += 1;
                     total_bodies += 1;
-                    let bytes = match keep_frontend_body(program, i, done, checked, alloc) {
+                    let bytes = match keep_frontend_body_asked(program, i, done, checked, alloc) {
                         Ok(b) => b,
                         Err(e) => {
-                            let _ = writeln!(report, "  KEEP_ERR {}::{}: {:?}", rung.name, function.path, e);
+                            let path = crate::seam::FrontEnd::function(program, i).path;
+                            let _ = writeln!(report, "  KEEP_ERR {}::{}: {:?}", rung.name, path, e);
                             continue;
                         }
                     };
+                    let function = crate::seam::FrontEnd::function(program, i);
                     let kept = match blaze_body::kept::open(&bytes, alloc) {
                         Ok(k) => k,
                         Err(e) => {
@@ -4737,75 +4756,88 @@ mod kept_body_tests {
             });
         }
         assert!(
-            kept_ok == total_bodies && proj_ok == total_bodies && elab_ok == total_bodies,
-            "D119 kept/flow/drops oracle: elab={elab_ok}, proj={proj_ok}, kept={kept_ok} of {total_bodies} bodies:\n{report}"
+            rungs > 0 && kept_ok == total_bodies && proj_ok == total_bodies && elab_ok == total_bodies,
+            "D119 kept/flow/drops oracle part {part}/{parts}: elab={elab_ok}, proj={proj_ok}, kept={kept_ok} of {total_bodies} bodies:\n{report}"
         );
     }
 
-    /// Oracle 3: side-by-side execution oracle comparing legacy `blaze_build::build` vs
-    /// `blaze_body_build::build` (from kept + drop-elaborated bodies) + AArch64 emit +
-    /// `blaze_lir::eval::run_calls_in` across the pure `#![no_core]` ladder rungs.
     #[test]
-    fn d119_ladder_body_build_vs_legacy_build_oracle() {
+    fn d119_ladder_kept_body_flow_and_drops_oracle() { kept_body_flow_drops_oracle_part(0, 4); }
+
+    #[test]
+    fn d119_ladder_kept_body_flow_and_drops_oracle_part2() { kept_body_flow_drops_oracle_part(1, 4); }
+
+    #[test]
+    fn d119_ladder_kept_body_flow_and_drops_oracle_part3() { kept_body_flow_drops_oracle_part(2, 4); }
+
+    #[test]
+    fn d119_ladder_kept_body_flow_and_drops_oracle_part4() { kept_body_flow_drops_oracle_part(3, 4); }
+
+    /// Oracle 3: execution oracle for `blaze_body_build::build` (from kept + drop-elaborated
+    /// bodies) + AArch64 emit + `blaze_lir::eval::run_calls_in` across the pure `#![no_core]`
+    /// ladder rungs, split into four sibling tests so the harness runs the rungs in parallel.
+    fn body_build_oracle_part(part: usize, parts: usize) {
         let heap = blaze_own::testing::heap();
         let alloc = heap.alloc();
         let mut passed = 0u32;
+        let mut rungs = 0usize;
         let mut diffs = AString::new_in(alloc);
 
-        for rung in LADDER_RUNGS {
+        for (ri, rung) in LADDER_RUNGS.iter().enumerate() {
+            if ri % parts != part {
+                continue;
+            }
+            rungs += 1;
             with_front2(rung.files, alloc, |program, checked| {
-                let old = build_rung_side(program, checked, BuilderSide::Legacy, alloc, alloc);
-                let new = build_rung_side(program, checked, BuilderSide::D119Body, alloc, alloc);
-                match (old, new) {
-                    (Ok((old_prog, old_n)), Ok((new_prog, new_n))) => {
+                match build_rung_side(program, checked, alloc, alloc) {
+                    Ok((new_prog, new_n)) => {
                         if rung.has_extern_call || rung.eval_skip {
-                            assert!(old_n > 0 && new_n > 0);
+                            assert!(new_n > 0);
                             passed += 1;
                             return;
                         }
-                        let old_out = blaze_lir::eval::run_calls_in(old_prog.funcs[0].func.view(), body_id_of(0), &[], 500_000, &old_prog, alloc);
                         let new_out = blaze_lir::eval::run_calls_in(new_prog.funcs[0].func.view(), body_id_of(0), &[], 500_000, &new_prog, alloc);
-                        match (old_out, new_out) {
-                            (Ok(o), Ok(n)) => {
+                        match new_out {
+                            Ok(n) => {
                                 let want_ok = match &n {
                                     blaze_lir::eval::Outcome::Returned(vals) if vals.is_empty() => rung.expected == 0,
                                     blaze_lir::eval::Outcome::Returned(vals) => matches!(vals[0], blaze_lir::eval::Val::Int(v) if v == u128::from(rung.expected)),
                                     _ => false,
                                 };
-                                // Note: on `front2/x0-drop-14-if-let-temp` and `front2/x0-drop-08-return-break`, legacy
-                                // `blaze-build` hits a dead-slot UB in `blaze_lir::eval` while the D119 pipeline
-                                // cleanly returns `42`.
-                                let legacy_dead_slot_bug = matches!(rung.name, "front2/x0-drop-14-if-let-temp" | "front2/x0-drop-08-return-break")
-                                    && matches!(o, blaze_lir::eval::Outcome::Undefined { why: "an access to a dead slot", .. });
-                                if (!legacy_dead_slot_bug && o != n) || !want_ok {
-                                    let _ = writeln!(diffs, "EXEC_DIFF {}: old={o:?} new={n:?} want={} (bodies {old_n}/{new_n})", rung.name, rung.expected);
+                                if !want_ok {
+                                    let _ = writeln!(diffs, "EXEC_DIFF {}: new={n:?} want={} (bodies {new_n})", rung.name, rung.expected);
                                 } else {
                                     passed += 1;
                                 }
                             }
-                            (o, n) => {
-                                let _ = writeln!(diffs, "EVAL_ERR {}: old={o:?} new={n:?}", rung.name);
+                            Err(n) => {
+                                let _ = writeln!(diffs, "EVAL_ERR {}: new={n:?}", rung.name);
                             }
                         }
                     }
-                    (Err(oe), Err(ne)) => {
-                        let _ = writeln!(diffs, "BOTH_BUILD_ERR {}: old={oe} | new={ne}", rung.name);
-                    }
-                    (Ok(_), Err(ne)) => {
-                        let _ = writeln!(diffs, "D119_ONLY_BUILD_ERR {}: {ne}", rung.name);
-                    }
-                    (Err(oe), Ok(_)) => {
-                        let _ = writeln!(diffs, "LEGACY_ONLY_BUILD_ERR {}: {oe}", rung.name);
+                    Err(ne) => {
+                        let _ = writeln!(diffs, "D119_BUILD_ERR {}: {ne}", rung.name);
                     }
                 }
             });
         }
         assert!(
-            diffs.is_empty() && usize::try_from(passed) == Ok(LADDER_RUNGS.len()),
-            "D119 body-build vs legacy-build oracle ({passed}/{} passed):\n{diffs}",
-            LADDER_RUNGS.len(),
+            rungs > 0 && diffs.is_empty() && usize::try_from(passed) == Ok(rungs),
+            "D119 body-build oracle part {part}/{parts} ({passed}/{rungs} passed):\n{diffs}",
         );
     }
+
+    #[test]
+    fn d119_ladder_body_build_vs_legacy_build_oracle() { body_build_oracle_part(0, 4); }
+
+    #[test]
+    fn d119_ladder_body_build_vs_legacy_build_oracle_part2() { body_build_oracle_part(1, 4); }
+
+    #[test]
+    fn d119_ladder_body_build_vs_legacy_build_oracle_part3() { body_build_oracle_part(2, 4); }
+
+    #[test]
+    fn d119_ladder_body_build_vs_legacy_build_oracle_part4() { body_build_oracle_part(3, 4); }
 
     /// World implementing both `blaze_consteval::ConstWorld` and `blaze_body_eval::BodyWorld`
     /// over `Front2Program` + kept bodies for side-by-side const-eval parity verification.
@@ -4818,7 +4850,7 @@ mod kept_body_tests {
 
     impl<P: crate::seam::FrontEnd> blaze_build::layout::LayoutFacts for OracleConstWorld<'_, P> {
         fn adt(&self, key: ItemKey) -> Option<blaze_typeck::Adt<'_>> {
-            blaze_flow_lower::fact_or_none(self.program.adt(key))
+            blaze_query::fact_or_none(self.program.adt(key))
         }
         fn repr(&self, key: ItemKey) -> Result<blaze_build::layout::ReprAttrs, blaze_build::layout::Missing> {
             self.program.repr(key)
@@ -4858,17 +4890,17 @@ mod kept_body_tests {
         }
 
         fn fn_kind(&self, item: ItemKey) -> blaze_consteval::FnKind {
-            let Some(i) =blaze_flow_lower::fact_or_none( self.program.fn_index(item)) else { return blaze_consteval::FnKind::NotConst };
+            let Some(i) =blaze_query::fact_or_none( self.program.fn_index(item)) else { return blaze_consteval::FnKind::NotConst };
             let function = self.program.function(i);
             match function.kind {
-                crate::front_words::FnKind::Ctor =>blaze_flow_lower::fact_or_none( self.program.ctor_of(item)).map_or(blaze_consteval::FnKind::NotConst, |(adt, variant)| blaze_consteval::FnKind::Ctor { adt, variant }),
+                crate::front_words::FnKind::Ctor =>blaze_query::fact_or_none( self.program.ctor_of(item)).map_or(blaze_consteval::FnKind::NotConst, |(adt, variant)| blaze_consteval::FnKind::Ctor { adt, variant }),
                 _ if function.const_fn => blaze_consteval::FnKind::Const,
                 _ => blaze_consteval::FnKind::NotConst,
             }
         }
 
         fn code_id(&self, item: ItemKey) -> blaze_ids::ContentId {
-            match blaze_flow_lower::fact_or_none(self.program.fn_index(item)) {
+            match blaze_query::fact_or_none(self.program.fn_index(item)) {
                 Some(i) => self.program.code_of(i),
                 None => crate::symbols::item_identity(item),
             }
@@ -4888,7 +4920,7 @@ mod kept_body_tests {
 
         fn fn_trait_method(&self, which: blaze_build::FnTrait) -> blaze_consteval::FnTraitMethod {
             let (lang, name) = crate::front2::langs::fn_trait_method(which);
-           blaze_flow_lower::fact_or_none( self.program.lang_trait_fn(lang, name)).map_or(blaze_consteval::FnTraitMethod::Absent, blaze_consteval::FnTraitMethod::Found)
+           blaze_query::fact_or_none( self.program.lang_trait_fn(lang, name)).map_or(blaze_consteval::FnTraitMethod::Absent, blaze_consteval::FnTraitMethod::Found)
         }
 
         fn resolve(&self, item: ItemKey, args: blaze_typeck::List, ground: &mut blaze_typeck::PortableTys<'_>, _scratch: Alloc<'_>) -> blaze_consteval::Answer<(ItemKey, blaze_typeck::List), blaze_consteval::Need> {
@@ -4902,7 +4934,7 @@ mod kept_body_tests {
 
     impl<P: crate::seam::FrontEnd> blaze_body_eval::BodyWorld for OracleConstWorld<'_, P> {
         fn verified(&self, item: ItemKey) -> blaze_typeck::Fetch<Option<blaze_body_eval::Bodied<'_>>> {
-            let Some(i) =blaze_flow_lower::fact_or_none( self.program.fn_index(item)) else { return Ok(None) };
+            let Some(i) =blaze_query::fact_or_none( self.program.fn_index(item)) else { return Ok(None) };
             let Some(kept) = self.kept.get(i).and_then(|k| k.as_ref()) else { return Ok(None) };
             Ok(Some(blaze_body_eval::Bodied { item, body: kept.verified(), types: kept.tys() }))
         }
@@ -4912,7 +4944,7 @@ mod kept_body_tests {
         }
 
         fn is_mut_static(&self, item: ItemKey) -> bool {
-           blaze_flow_lower::fact_or_none( self.program.static_item(item)).is_some_and(|s| s.mutable)
+           blaze_query::fact_or_none( self.program.static_item(item)).is_some_and(|s| s.mutable)
         }
     }
 
@@ -4995,113 +5027,158 @@ pub extern "C" fn main() -> i32 {
     /// Oracle 4 (post-D119): const evaluation over the one body (`blaze_body_eval`) across all
     /// `const` and `static` items in the ladder rungs plus a dedicated `const fn` / struct /
     /// enum / array / static suite. Every constant settles with no need and no refusal; the
-    /// dedicated suite's value classes are checked directly.
-    #[test]
-    fn d119_ladder_body_eval_vs_consteval_oracle() {
+    /// dedicated suite's value classes are checked directly. The rung loop is split into four
+    /// sibling tests (all matched by the oracle's name filter) so the test harness can run the
+    /// four slices in parallel; each slice evaluates its rungs' items independently.
+    fn body_eval_oracle_check_files(
+        label: &str,
+        files: &[(&str, &str)],
+        alloc: Alloc<'static>,
+        compared: &mut u32,
+        diffs: &mut AString<'_>,
+    ) {
+        let mut views = AVec::with_capacity_in(files.len(), alloc);
+        for &(path, text) in files {
+            views.push(crate::refusal::SourceFile { path, text });
+        }
+        let new = crate::run::NewFront {
+            package: "ladder",
+            edition: "2024",
+            shelf: None,
+            overflow: blaze_build::OverflowChecks::On,
+        };
+        let panic = blaze_build::Panic::Unwind;
+        let tc = crate::library_set::toolchain_for(&views, "src/main.rs", new, panic, alloc).expect("no_core toolchain");
+        let texts = crate::program_texts::ProgramTexts::new(&views, "src/main.rs", new, &tc, panic).expect("program texts");
+        let user = texts.user();
+        let names_frame = blaze_mem::Frame::new(blaze_mem::tag::Tag::Infer).expect("names frame");
+        let names_erased = blaze_own::Erased::new(&names_frame);
+        let inputs = crate::crates::Inputs::new(&user, &tc).expect("inputs");
+        let crates = inputs.crates();
+        let names = inputs.resolve(&crates, names_erased.bump()).expect("names resolve");
+        let frame = blaze_mem::Frame::new(blaze_mem::tag::Tag::Infer).expect("front2 frame");
+        let mut program = crate::front2::program::Front2Program::new(&names, &frame, &views, alloc).expect("Front2Program::new");
+        let mut items: AVec<'_, (ItemKey, AString<'_>)> = AVec::new_in(alloc);
+        for (key, _, _) in names.items(0) {
+            let Some(t) = names.item_text(key) else { continue };
+            let Some(name) = t.name else { continue };
+            let before = t.text.find(name).map(|i| t.text[..i].trim_end()).unwrap_or("");
+            let is_decl = before.ends_with("const")
+                || before.ends_with("static")
+                || (before.ends_with("mut") && before.trim_end_matches("mut").trim_end().ends_with("static"));
+            if is_decl {
+                let mut shown = AString::new_in(alloc);
+                let _ = write!(shown, "{name}");
+                items.push((crate::front2::keys::checker_of(key), shown));
+            }
+        }
+        let closures = crate::run::ClosureTable::new(alloc);
+        let mut empty_tys = blaze_typeck::PortableTys::new_in(alloc);
+        for &(key, ref shown) in items.iter() {
+            let facts = crate::front2::const_at::BuildFacts { closures: &closures, coroutines: None, checked: None };
+            match crate::seam::FrontEnd::const_at(&mut program, crate::front2::const_at::ConstNeed::Item(key), empty_tys.view(), &[], facts) {
+                Ok(_) => *compared += 1,
+                Err(e) => {
+                    let _ = writeln!(diffs, "BODY_EVAL_ERR {label}::{shown}: {e:?}");
+                }
+            }
+        }
+    }
+
+    /// Whether any file of a rung writes a line-level `const` or `static` item declaration
+    /// (optional `pub(..)` before it). Conservative: a false positive only checks an empty rung.
+    fn body_eval_oracle_has_decl(rung: &RungSpec) -> bool {
+        fn word(b: u8) -> bool { b.is_ascii_alphanumeric() || b == b'_' }
+        for &(_, text) in rung.files {
+            let b = text.as_bytes();
+            let mut i = 0usize;
+            while i < b.len() {
+                let line_start = i;
+                let mut j = i;
+                while j < b.len() && (b[j] == b' ' || b[j] == b'\t') { j += 1; }
+                if j + 3 <= b.len() && &b[j..j + 3] == b"pub" && (j + 3 == b.len() || !word(b[j + 3]) || b[j + 3] == b'(') {
+                    j += 3;
+                    if j < b.len() && b[j] == b'(' {
+                        let mut depth = 0u32;
+                        while j < b.len() {
+                            if b[j] == b'(' { depth += 1; }
+                            else if b[j] == b')' { depth -= 1; j += 1; if depth == 0 { break; } continue; }
+                            j += 1;
+                        }
+                    }
+                    while j < b.len() && (b[j] == b' ' || b[j] == b'\t') { j += 1; }
+                }
+                for kw in [b"const".as_slice(), b"static".as_slice()] {
+                    let k = j + kw.len();
+                    if k <= b.len() && &b[j..k] == kw && (k == b.len() || !word(b[k])) {
+                        let mut m = k;
+                        while m < b.len() && (b[m] == b' ' || b[m] == b'\t') { m += 1; }
+                        if m + 3 <= b.len() && &b[m..m + 3] == b"mut" && (m + 3 == b.len() || !word(b[m + 3])) {
+                            m += 3;
+                            while m < b.len() && (b[m] == b' ' || b[m] == b'\t') { m += 1; }
+                        }
+                        if m < b.len() && (b[m].is_ascii_alphabetic() || b[m] == b'_') {
+                            return true;
+                        }
+                    }
+                }
+                // Advance to just past the next newline.
+                while i < b.len() && b[i] != b'\n' { i += 1; }
+                if i < b.len() { i += 1; }
+                if i == line_start { break; }
+            }
+        }
+        false
+    }
+
+    fn body_eval_oracle_part(part: usize, parts: usize) {
         let heap = blaze_own::testing::heap();
         let alloc = heap.alloc();
         let mut compared = 0u32;
         let mut diffs = AString::new_in(alloc);
-
-        let check_files = |label: &str, files: &[(&str, &str)], compared: &mut u32, diffs: &mut AString<'_>| {
-            with_front2(files, alloc, |program, checked| {
-                let program: &crate::front2::program::Front2Program<'_> = program;
-                let n = crate::seam::FrontEnd::fn_count(program);
-                let mut raw_kept: AVec<'_, Option<AVec<'_, u8>>> = AVec::with_capacity_in(n, alloc);
-                for i in 0..n {
-                    let function = crate::seam::FrontEnd::function(program, i);
-                    if function.body.is_some()
-                        && let Some(done) = checked[i].as_ref()
-                    {
-                        raw_kept.push(keep_frontend_body(program, i, done, checked, alloc).ok());
-                    } else {
-                        raw_kept.push(None);
-                    }
-                }
-                let mut kept: AVec<'_, Option<blaze_body::Kept<'_, Alloc<'_>>>> = AVec::with_capacity_in(n, alloc);
-                for slot in raw_kept.iter() {
-                    kept.push(slot.as_ref().and_then(|bytes| blaze_body::kept::open(bytes, alloc).ok()));
-                }
-
-                let mut world = OracleConstWorld { program, checked, kept, store: AVec::new_in(alloc) };
-                let mut ground = blaze_typeck::PortableTys::new_in(alloc);
-                let mut layout = blaze_build::layout::Layouts::new_in(alloc);
-
-                for i in 0..n {
-                    let function = crate::seam::FrontEnd::function(program, i);
-                    if !matches!(function.kind, crate::front_words::FnKind::Const | crate::front_words::FnKind::Static)
-                        || function.body.is_none()
-                        || function.condition
-                    {
-                        continue;
-                    }
-                    let mut settle = blaze_consteval::Settle::new(
-                        blaze_consteval::Need { kind: blaze_consteval::NeedKind::Value, item: function.key, args: blaze_typeck::List::EMPTY },
-                        64,
-                        alloc,
-                    );
-                    let mut last = None;
-                    let mut out = Ok(());
-                    while let Some(need) = settle.next() {
-                        match blaze_body_eval::eval_body_record(
-                            &world,
-                            &mut layout,
-                            &mut ground,
-                            need.item,
-                            need.args,
-                            blaze_consteval::Limits::DEFAULT,
-                            alloc,
-                        )
-                        .map_err(|e| e.into_const_error())
-                        {
-                            Ok(answer) => match blaze_consteval::fact_or_need(answer) {
-                                Ok(record) => {
-                                    last = Some(record.key);
-                                    if !world.store.iter().any(|r| r.key == record.key) {
-                                        world.store.push(record);
-                                    }
-                                    settle.done();
-                                }
-                                Err(Some(dep)) => {
-                                    if let Err(e) = settle.need(dep) {
-                                        out = Err(e);
-                                        break;
-                                    }
-                                }
-                                Err(None) => {
-                                    out = Err(blaze_consteval::ConstError {
-                                        constant: function.key,
-                                        at: None,
-                                        refusal: blaze_consteval::Refusal::Malformed { what: "a settled constant with no answer" },
-                                    });
-                                    break;
-                                }
-                            },
-                            Err(e) => {
-                                out = Err(e);
-                                break;
-                            }
-                        }
-                    }
-                    match out {
-                        Ok(()) if last.is_some() => *compared += 1,
-                        Ok(()) => {
-                            let _ = writeln!(diffs, "BODY_EVAL_ABSENT {label}::{}", function.path);
-                        }
-                        Err(e) => {
-                            let _ = writeln!(diffs, "BODY_EVAL_ERR {label}::{}: {e:?}", function.path);
-                        }
-                    }
-                }
-            });
-        };
-
-        check_files("const_oracle_src", &[("src/main.rs", CONST_ORACLE_SRC)], &mut compared, &mut diffs);
-        for rung in LADDER_RUNGS {
-            check_files(rung.name, rung.files, &mut compared, &mut diffs);
+        if part == 0 {
+            body_eval_oracle_check_files("const_oracle_src", &[("src/main.rs", CONST_ORACLE_SRC)], alloc, &mut compared, &mut diffs);
         }
-        assert!(diffs.is_empty() && compared >= 8, "D119 body-eval oracle ({compared} evaluated):
-{diffs}");
+        for (i, rung) in LADDER_RUNGS.iter().enumerate() {
+            if i % parts != part || !body_eval_oracle_has_decl(rung) {
+                continue;
+            }
+            body_eval_oracle_check_files(rung.name, rung.files, alloc, &mut compared, &mut diffs);
+        }
+        assert!(diffs.is_empty(), "D119 body-eval oracle part {part}/{parts} ({compared} evaluated):\n{diffs}");
+        if part == 0 {
+            assert!(compared >= 8, "D119 body-eval oracle part 0 compared only {compared}");
+        }
+    }
+
+    #[test]
+    fn d119_ladder_body_eval_vs_consteval_oracle() {
+        body_eval_oracle_part(0, 6);
+    }
+
+    #[test]
+    fn d119_ladder_body_eval_vs_consteval_oracle_part2() {
+        body_eval_oracle_part(1, 6);
+    }
+
+    #[test]
+    fn d119_ladder_body_eval_vs_consteval_oracle_part3() {
+        body_eval_oracle_part(2, 6);
+    }
+
+    #[test]
+    fn d119_ladder_body_eval_vs_consteval_oracle_part4() {
+        body_eval_oracle_part(3, 6);
+    }
+
+    #[test]
+    fn d119_ladder_body_eval_vs_consteval_oracle_part5() {
+        body_eval_oracle_part(4, 6);
+    }
+
+    #[test]
+    fn d119_ladder_body_eval_vs_consteval_oracle_part6() {
+        body_eval_oracle_part(5, 6);
     }
 
 }

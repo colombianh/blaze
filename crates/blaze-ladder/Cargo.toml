@@ -82,6 +82,10 @@ blaze-build.workspace = true
 # front2/borrows.rs: a checked body lowered to its flow, then the move and borrow checks.
 blaze-flow.workspace = true
 blaze-flow-lower.workspace = true
+# Rehomed shared facts surface (D119 shared rehome): HeadNeed/FieldRegion/Variance.
+blaze-borrow.workspace = true
+# Rehomed shared facts surface: Answer/Covers/fact_or_none.
+blaze-query.workspace = true
 # R4 (run.md): the checked body lowered once to blaze-body's form and kept with its table
 # (front2 tables/task.rs `keep_checked`).
 blaze-body.workspace = true

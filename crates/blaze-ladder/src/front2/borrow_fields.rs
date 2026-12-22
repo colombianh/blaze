@@ -23,7 +23,7 @@
 //! An unknown fact is `None`, never a guess (rule 3); what each answer was read from is in the
 //! ADT's frozen head and the reads made while freezing it (rule 21).
 
-use blaze_flow_lower::FieldRegion;
+use blaze_borrow::FieldRegion;
 use blaze_lower::{View, form as lf, head};
 use blaze_own::{AVec, Alloc};
 use blaze_typeck as tc;
@@ -1490,7 +1490,7 @@ struct InstAdtInfo {
 pub(super) enum InstCopyOwned<'a> {
     Yes,
     No,
-    IfOutlives(AVec<'a, blaze_flow_lower::CopyOutlives>),
+    IfOutlives(AVec<'a, blaze_body_lower::CopyOutlives>),
     Unknown,
 }
 
@@ -1512,7 +1512,7 @@ enum ImplMatch<'a> {
         imp: tc::ItemKey,
         subst: AVec<'a, tc::PTy>,
         trait_arg_count: usize,
-        outlives: AVec<'a, blaze_flow_lower::CopyOutlives>,
+        outlives: AVec<'a, blaze_body_lower::CopyOutlives>,
         imp_lt_map: AVec<'a, Option<Option<u32>>>,
     },
     None,
@@ -1520,18 +1520,18 @@ enum ImplMatch<'a> {
     Unknown,
 }
 
-fn push_slot_eq<'a>(obs: &mut AVec<'a, blaze_flow_lower::CopyOutlives>, a: Option<u32>, b: Option<u32>) {
+fn push_slot_eq<'a>(obs: &mut AVec<'a, blaze_body_lower::CopyOutlives>, a: Option<u32>, b: Option<u32>) {
     match (a, b) {
         (None, None) => {}
         (None, Some(s)) | (Some(s), None) => {
-            let ob = blaze_flow_lower::CopyOutlives::SlotEqOwner { slot: s, owner_region: u32::MAX };
+            let ob = blaze_body_lower::CopyOutlives::SlotEqOwner { slot: s, owner_region: u32::MAX };
             if obs.scan_for(&ob).is_none() {
                 obs.push(ob);
             }
         }
         (Some(s1), Some(s2)) if s1 != s2 => {
-            let ob1 = blaze_flow_lower::CopyOutlives::Region { long: s1, short: s2 };
-            let ob2 = blaze_flow_lower::CopyOutlives::Region { long: s2, short: s1 };
+            let ob1 = blaze_body_lower::CopyOutlives::Region { long: s1, short: s2 };
+            let ob2 = blaze_body_lower::CopyOutlives::Region { long: s2, short: s1 };
             if obs.scan_for(&ob1).is_none() {
                 obs.push(ob1);
             }
@@ -1545,7 +1545,7 @@ fn push_slot_eq<'a>(obs: &mut AVec<'a, blaze_flow_lower::CopyOutlives>, a: Optio
 
 fn bind_imp_lt_slot<'a>(
     imp_lt_map: &mut AVec<'a, Option<Option<u32>>>,
-    obs: &mut AVec<'a, blaze_flow_lower::CopyOutlives>,
+    obs: &mut AVec<'a, blaze_body_lower::CopyOutlives>,
     imp_p: u32,
     slot: Option<u32>,
 ) -> bool {
@@ -1568,7 +1568,7 @@ fn bind_imp_lt_slot<'a>(
 
 enum Truth<'a> {
     True,
-    TrueIfOutlives(AVec<'a, blaze_flow_lower::CopyOutlives>),
+    TrueIfOutlives(AVec<'a, blaze_body_lower::CopyOutlives>),
     False,
     OutlivesUnproven,
     Unknown,
@@ -2846,7 +2846,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
             tc::ItemKey,
             AVec<'a, tc::PTy>,
             usize,
-            AVec<'a, blaze_flow_lower::CopyOutlives>,
+            AVec<'a, blaze_body_lower::CopyOutlives>,
             AVec<'a, Option<Option<u32>>>,
         )> = None;
         let mut saw_unknown = false;
@@ -2929,7 +2929,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
             // inside type arguments, e.g. `Copy for NestedRef<'a, &'a u8>` or
             // `Copy for TwoArgs<'a, T, &'a u8>`) to its exact concrete origin index in `self_ty`,
             // translating `'static` and repeated lifetime params into `CopyOutlives` obligations.
-            let mut header_obs: AVec<'a, blaze_flow_lower::CopyOutlives> = AVec::new_in(self.alloc);
+            let mut header_obs: AVec<'a, blaze_body_lower::CopyOutlives> = AVec::new_in(self.alloc);
             let mut imp_lt_map: AVec<'a, Option<Option<u32>>> = AVec::new_in(self.alloc);
             if self.strict_outlives {
                 let slot_base = match req_regs {
@@ -2963,7 +2963,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                     None
                 };
                 let check_self_col = |sc: &[Region],
-                                      obs: &mut AVec<'a, blaze_flow_lower::CopyOutlives>,
+                                      obs: &mut AVec<'a, blaze_body_lower::CopyOutlives>,
                                       lt_map: &mut AVec<'a, Option<Option<u32>>>,
                                       used_fallback: &mut bool|
                  -> bool {
@@ -3188,7 +3188,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
         concrete_ty: tc::PTy,
         out_pos: &mut AVec<'a, u32>,
         mut param_slots: Option<&mut AVec<'a, Option<(u32, u32)>>>,
-        mut dup_param_obs: Option<&mut AVec<'a, blaze_flow_lower::CopyOutlives>>,
+        mut dup_param_obs: Option<&mut AVec<'a, blaze_body_lower::CopyOutlives>>,
         next_concrete: &mut u32,
         depth: u32,
         budget: &mut u32,
@@ -3609,13 +3609,13 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
             /// pattern `term` in `r.store.tys` (for splitting trait vs term slots) and the
             /// concrete origin base of its `Self` type in the outer ADT.
             ProjMapped(tc::ItemKey, tc::Name, AVec<'a, tc::PTy>, tc::PTy, AVec<'a, Option<u32>>, tc::PTy, Option<u32>),
-            TypeOutlives(tc::PTy, Option<blaze_flow_lower::CopyOutlives>),
+            TypeOutlives(tc::PTy, Option<blaze_body_lower::CopyOutlives>),
             /// `pat_ty: region` where `pat_ty` is a nested impl type parameter (e.g. `T: 'a` for
             /// `Tok<'a, Vec<T>>`) or composite predicate type (e.g. `Vec<T>: 'a`, `(&'b T, U): 'a`),
             /// paired with its instantiated concrete `inst_ty`, mapped written clause region column,
             /// and concrete target region index (`u32::MAX` for `'static`).
             TypeOutlivesComposite(tc::PTy, tc::PTy, AVec<'a, OutlivesSlot>, u32),
-            RegionOutlives(blaze_flow_lower::CopyOutlives),
+            RegionOutlives(blaze_body_lower::CopyOutlives),
             OutlivesUnproven,
             Unknown,
         }
@@ -3624,7 +3624,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
         // in the outer ADT before borrowing `r.store`.
         let mut self_slot_pos: AVec<'a, u32> = AVec::new_in(self.alloc);
         let mut param_slot_base: AVec<'a, Option<(u32, u32)>> = AVec::new_in(self.alloc);
-        let mut dup_param_obs: AVec<'a, blaze_flow_lower::CopyOutlives> = AVec::new_in(self.alloc);
+        let mut dup_param_obs: AVec<'a, blaze_body_lower::CopyOutlives> = AVec::new_in(self.alloc);
         let mut mapped_self_ok = false;
         if self.strict_outlives {
             let head_info: Option<(Option<tc::ItemKey>, tc::PTy)> = r.store.impls.get(&imp).map(|head| {
@@ -3772,7 +3772,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                                         Region::Late { .. } => None,
                                     };
                                     if let (Some(li), Some(si)) = (to_idx(al), to_idx(as_)) {
-                                        clauses.push(InstClause::RegionOutlives(blaze_flow_lower::CopyOutlives::Region { long: li, short: si }));
+                                        clauses.push(InstClause::RegionOutlives(blaze_body_lower::CopyOutlives::Region { long: li, short: si }));
                                         continue;
                                     }
                                 }
@@ -3784,7 +3784,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                         if !self.strict_outlives {
                             continue;
                         }
-                        let mut copy_ob: Option<blaze_flow_lower::CopyOutlives> = None;
+                        let mut copy_ob: Option<blaze_body_lower::CopyOutlives> = None;
                         let mut composite_ob: Option<(AVec<'a, OutlivesSlot>, u32)> = None;
                         if let Some((req_opt, param_of, lt_map, adt_lts)) = &adt_req {
                             let mapped_reg = match region {
@@ -3822,7 +3822,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                                     if can_emit_copy_ob
                                         && let Some(ri) = r_idx
                                     {
-                                        copy_ob = Some(blaze_flow_lower::CopyOutlives::Arg { arg: j32, region: ri });
+                                        copy_ob = Some(blaze_body_lower::CopyOutlives::Arg { arg: j32, region: ri });
                                     }
                                 }
                                 if !handled_bare
@@ -4092,7 +4092,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
         }
         let mut any_unknown = false;
         let mut any_outlives_unproven = false;
-        let mut extra_outlives: AVec<'a, blaze_flow_lower::CopyOutlives> = AVec::new_in(self.alloc);
+        let mut extra_outlives: AVec<'a, blaze_body_lower::CopyOutlives> = AVec::new_in(self.alloc);
         for &ob in dup_param_obs.iter() {
             if extra_outlives.scan_for(&ob).is_none() {
                 extra_outlives.push(ob);
@@ -4122,7 +4122,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                 }
                 InstClause::TypeOutlivesComposite(pat_ty, inst_ty, mapped_col, region) => {
                     if !self.is_trivially_static(r, langs, *inst_ty, 0, budget) {
-                        let mut comp_obs: AVec<'a, blaze_flow_lower::CopyOutlives> = AVec::new_in(self.alloc);
+                        let mut comp_obs: AVec<'a, blaze_body_lower::CopyOutlives> = AVec::new_in(self.alloc);
                         let mut pat_cursor = 0usize;
                         let mut stack: AVec<'a, (tc::PTy, tc::PTy, u32, bool)> = AVec::new_in(self.alloc);
                         stack.push((*pat_ty, *inst_ty, 0, false));
@@ -4196,9 +4196,9 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                                         OutlivesSlot::Slot(s) => {
                                             if s != *region {
                                                 let ob = if in_fn_ptr {
-                                                    blaze_flow_lower::CopyOutlives::FnPtrRegion { long: s, short: *region }
+                                                    blaze_body_lower::CopyOutlives::FnPtrRegion { long: s, short: *region }
                                                 } else {
-                                                    blaze_flow_lower::CopyOutlives::Region { long: s, short: *region }
+                                                    blaze_body_lower::CopyOutlives::Region { long: s, short: *region }
                                                 };
                                                 if comp_obs.scan_for(&ob).is_none() {
                                                     comp_obs.push(ob);
@@ -4280,9 +4280,9 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                                             OutlivesSlot::Slot(s) => {
                                                 if s != *region {
                                                     let ob = if in_fn_ptr {
-                                                        blaze_flow_lower::CopyOutlives::FnPtrRegion { long: s, short: *region }
+                                                        blaze_body_lower::CopyOutlives::FnPtrRegion { long: s, short: *region }
                                                     } else {
-                                                        blaze_flow_lower::CopyOutlives::Region { long: s, short: *region }
+                                                        blaze_body_lower::CopyOutlives::Region { long: s, short: *region }
                                                     };
                                                     if comp_obs.scan_for(&ob).is_none() {
                                                         comp_obs.push(ob);
@@ -4359,26 +4359,26 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                     // Match `owner_traits` for `(ct, norm_args)` and translate each mapped ADT
                     // lifetime slot into a `CopyOutlives::SlotEqOwner` obligation to be verified
                     // against the concrete place's origins in `blaze-flow-lower`.
-                    let mut matched_obs: Option<AVec<'a, blaze_flow_lower::CopyOutlives>> = None;
+                    let mut matched_obs: Option<AVec<'a, blaze_body_lower::CopyOutlives>> = None;
                     let mut ambiguous = false;
                     for (ot, oargs, oregs) in self.owner_traits.iter() {
                         let Some(or) = oregs.as_deref() else { continue };
                         if *ot != *ct || oargs.as_slice() != norm_args.as_slice() || or.len() != mapped.len() {
                             continue;
                         }
-                        let mut obs: AVec<'a, blaze_flow_lower::CopyOutlives> = AVec::new_in(self.alloc);
+                        let mut obs: AVec<'a, blaze_body_lower::CopyOutlives> = AVec::new_in(self.alloc);
                         let mut row_ok = true;
                         for (&m_slot, &owner_r) in mapped.iter().zip(or.iter()) {
                             match (m_slot, owner_r) {
                                 (None, Region::Static) => {}
                                 (Some(slot), Region::Static) => {
-                                    let ob = blaze_flow_lower::CopyOutlives::SlotEqOwner { slot, owner_region: u32::MAX };
+                                    let ob = blaze_body_lower::CopyOutlives::SlotEqOwner { slot, owner_region: u32::MAX };
                                     if obs.scan_for(&ob).is_none() {
                                         obs.push(ob);
                                     }
                                 }
                                 (Some(slot), Region::Param(k)) => {
-                                    let ob = blaze_flow_lower::CopyOutlives::SlotEqOwner { slot, owner_region: k };
+                                    let ob = blaze_body_lower::CopyOutlives::SlotEqOwner { slot, owner_region: k };
                                     if obs.scan_for(&ob).is_none() {
                                         obs.push(ob);
                                     }
@@ -4483,7 +4483,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                         }
                     }
                     let owner_mapped: &[Option<u32>] = full_mapped_opt.as_deref().unwrap_or(mapped);
-                    let mut matched_obs: Option<AVec<'a, blaze_flow_lower::CopyOutlives>> = None;
+                    let mut matched_obs: Option<AVec<'a, blaze_body_lower::CopyOutlives>> = None;
                     let mut ambiguous = false;
                     let mut saw_owner_unknown = false;
                     for op_ix in 0..self.owner_projs.len() {
@@ -4493,19 +4493,19 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                             continue;
                         }
                         let opterm = *opterm;
-                        let mut obs: AVec<'a, blaze_flow_lower::CopyOutlives> = AVec::new_in(self.alloc);
+                        let mut obs: AVec<'a, blaze_body_lower::CopyOutlives> = AVec::new_in(self.alloc);
                         let mut row_ok = true;
                         for (&m_slot, &owner_r) in owner_mapped.iter().zip(or.iter()) {
                             match (m_slot, owner_r) {
                                 (None, Region::Static) => {}
                                 (Some(slot), Region::Static) => {
-                                    let ob = blaze_flow_lower::CopyOutlives::SlotEqOwner { slot, owner_region: u32::MAX };
+                                    let ob = blaze_body_lower::CopyOutlives::SlotEqOwner { slot, owner_region: u32::MAX };
                                     if obs.scan_for(&ob).is_none() {
                                         obs.push(ob);
                                     }
                                 }
                                 (Some(slot), Region::Param(k)) => {
-                                    let ob = blaze_flow_lower::CopyOutlives::SlotEqOwner { slot, owner_region: k };
+                                    let ob = blaze_body_lower::CopyOutlives::SlotEqOwner { slot, owner_region: k };
                                     if obs.scan_for(&ob).is_none() {
                                         obs.push(ob);
                                     }
@@ -4609,7 +4609,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                                     && asl.len() == term_mapped.len()
                                     && assoc_npos == u32::try_from(asl.len()).ok()
                                 {
-                                    let mut assoc_obs: AVec<'a, blaze_flow_lower::CopyOutlives> = AVec::new_in(self.alloc);
+                                    let mut assoc_obs: AVec<'a, blaze_body_lower::CopyOutlives> = AVec::new_in(self.alloc);
                                     let mut assoc_ok = true;
                                     for (&ar, &want_slot) in asl.iter().zip(term_mapped.iter()) {
                                         match ar {
@@ -4712,7 +4712,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
         region: u32,
         start_in_fn_ptr: bool,
         start_depth: u32,
-        out: &mut AVec<'a, blaze_flow_lower::CopyOutlives>,
+        out: &mut AVec<'a, blaze_body_lower::CopyOutlives>,
         budget: &mut u32,
     ) -> bool {
         let mut cur_slot = base;
@@ -4740,7 +4740,7 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                 | tc::PNode::ConstParam(_)
                 | tc::PNode::Foreign(_) => {}
                 tc::PNode::Param(owner_u) => {
-                    let ob = blaze_flow_lower::CopyOutlives::Param { param: owner_u, region };
+                    let ob = blaze_body_lower::CopyOutlives::Param { param: owner_u, region };
                     if out.scan_for(&ob).is_none() {
                         out.push(ob);
                     }
@@ -4748,9 +4748,9 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                 tc::PNode::Ref(_, inner) => {
                     if cur_slot != region {
                         let ob = if in_fn_ptr {
-                            blaze_flow_lower::CopyOutlives::FnPtrRegion { long: cur_slot, short: region }
+                            blaze_body_lower::CopyOutlives::FnPtrRegion { long: cur_slot, short: region }
                         } else {
-                            blaze_flow_lower::CopyOutlives::Region { long: cur_slot, short: region }
+                            blaze_body_lower::CopyOutlives::Region { long: cur_slot, short: region }
                         };
                         if out.scan_for(&ob).is_none() {
                             out.push(ob);
@@ -4786,9 +4786,9 @@ impl<'a, 'f> InstDropEval<'a, 'f> {
                     for _ in 0..lts {
                         if cur_slot != region {
                             let ob = if in_fn_ptr {
-                                blaze_flow_lower::CopyOutlives::FnPtrRegion { long: cur_slot, short: region }
+                                blaze_body_lower::CopyOutlives::FnPtrRegion { long: cur_slot, short: region }
                             } else {
-                                blaze_flow_lower::CopyOutlives::Region { long: cur_slot, short: region }
+                                blaze_body_lower::CopyOutlives::Region { long: cur_slot, short: region }
                             };
                             if out.scan_for(&ob).is_none() {
                                 out.push(ob);

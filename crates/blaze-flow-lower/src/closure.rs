@@ -152,41 +152,7 @@ pub struct ClosureFlow<A: Allocator + Copy> {
     pub externals: Vec<(blaze_flow::Origin, External), A>,
 }
 
-/// One end of a [`Requirement`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Need {
-    /// Position `j` of the closure value ([`External::Capture`]).
-    Capture(u32),
-    Static,
-    /// Signature position `k` of the closure value, after its captures' ([`External::SigOwner`]).
-    Sig(u32),
-    /// Universal lifetime parameter `Region::Param(i)` of the enclosing fn ([`External::OwnerParam`]).
-    OwnerParam(u32),
-    /// Type parameter outlives placeholder `ρ_P` of the enclosing fn ([`External::Param`]).
-    Param(u32),
-    /// Canonical higher-ranked `dyn for<..>` placeholder `ordinal` ([`External::DynPlaceholder`]).
-    DynPlaceholder(u32),
-}
-
-impl Need {
-    /// Whether this end is a signature position ([`Need::Sig`]): a requirement on one holds
-    /// only where every call binds it to the value's region (closure.rs `sig_bound_here`).
-    pub fn is_sig(self) -> bool {
-        matches!(self, Need::Sig(_))
-    }
-}
-
-/// A closure requirement (the NLL RFC, "Closures": "the closure's creator ... must prove" the
-/// relations among the closure's external regions that the closure body needs and its own
-/// signature does not give): `from` outlives `into`, both regions of the closure VALUE's type
-/// (or `'static`), proven where the closure is made. The owner's lowering emits it as
-/// `subset(from, into)` at the closure expression ([`crate::Facts::closure_requirements`]): a
-/// requirement the owner cannot prove is the owner's finding, at the closure's range.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Requirement {
-    pub from: Need,
-    pub into: Need,
-}
+pub use blaze_body_lower::facts::{Need, Requirement};
 
 /// The requirement an outlives result of the closure's flow (`UnprovenOutlives { from, into }`:
 /// `from: into` needed between two placeholders, not known) puts on its owner, or `None` when it
@@ -794,8 +760,8 @@ impl<F: Facts, A: Allocator + Copy, R: crate::one_call::CallRule> Lower<'_, '_, 
         self.live_mask_scratch = live_mask;
         self.set_local(l, t, start, n);
         let identity = match l {
-            Local(0) => crate::Identity::Return,
-            a => crate::Identity::Arg(a.0),
+            Local(0) => blaze_body::LocalKind::Return,
+            a => blaze_body::LocalKind::Arg(a.0),
         };
         self.name_local(l, identity);
         Ok(())

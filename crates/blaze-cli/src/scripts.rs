@@ -3587,6 +3587,66 @@ mod shared_command_probes_dst {
         );
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the pinned standing fixture builder: its handles and parameters")]
+    fn build_pinned_standing<'m, 'r, 'a>(
+        cx: &bstd::cx::Cx,
+        lent: &crate::store::CommandLent,
+        tools: &blaze_engine::Tools,
+        frame: &bstd::mem::Frame,
+        alloc: blaze_own::SharedAlloc<'a>,
+        store: &mut crate::store::CommandStore<'m, 'r, bstd::io::LentDriver>,
+        pm_name: blaze_drive::Name,
+        rec_key: Option<blaze_drive::Key>,
+    ) -> (blaze_ids::ContentId, crate::engine_directory::Root<'a>, crate::engine_answer_rows::RowsAnswer<'a>)
+    where
+        'm: 'a,
+    {
+        use blaze_engine::{Cause, Gen, Kept, Phase, Row, Stage};
+        use crate::engine_directory as pages;
+        use blaze_ids::ContentId;
+    let pm_src = ContentId([0x55; 32]);
+    let mut kept = Kept::new_in(alloc);
+    kept.answer.serial = Gen(1);
+    kept.answer.by_file.entry(pm_name).or_insert_with(|| blaze_own::Vec::new_in(alloc)).push(pm_name);
+    kept.answer.rows.insert(
+        pm_name,
+        Row {
+            key: tools.key(pm_name, &pm_src),
+            phase: Phase::new(Stage::Scripts, 0),
+            file: pm_name,
+            source: pm_src,
+            out: ContentId([0x88; 32]),
+            serial: Gen(1),
+            defines: blaze_own::Vec::new_in(alloc),
+            reads: blaze_own::Vec::new_in(alloc),
+            by_cell: blaze_own::Vec::new_in(alloc),
+            findings: 0,
+            inline: false,
+            failed: false,
+        },
+    );
+    kept.causes.insert(pm_name, (Gen(1), Cause::New));
+    if let Some(k) = rec_key {
+        kept.records.insert(pm_name, k);
+    }
+    let enc = pages::encode_root_only(&kept, alloc);
+    for (k, b) in enc.puts.iter() {
+        crate::store::Store::put(store, cx, *k, b).expect("put page");
+    }
+    let (lines_key, lines_bytes) = crate::engine_lines::Lines::new_in(alloc).record();
+    let _bas1 = crate::engine_answer_rows::publish_bas1_for_test(lent, false, "pinned2", tools, &kept, crate::engine_answer::Printed { names: true, bodies_whole: true, replayable: true }, (lines_key, &lines_bytes), frame, alloc).expect("publish BAS1");
+    lent.commit().expect("commit BAS1");
+    let root = crate::engine_answer::open_root(cx, store, enc.root, alloc)
+        .expect("open root io")
+        .expect("valid root");
+    let rows_root_p = crate::engine_answer_rows::load_root(cx, store, crate::engine_answer_rows::root_names_at("pinned2", frame).checkout.as_str())
+        .expect("load_root")
+        .expect("rows root pinned")
+        .expect("rows root readable");
+    let rows_p = crate::engine_answer_rows::load_rows(cx, store, &rows_root_p, alloc).expect("load_rows").expect("rows readable");
+    (enc.root.0, root, rows_p)
+    }
+
     #[test]
     fn pinned_standing_propagates_missing_and_malformed_macro_module_records() {
         use blaze_drive::{Key, Kind, Name, Tool};
@@ -3611,57 +3671,13 @@ mod shared_command_probes_dst {
             .expect("command store");
         let tools = Tools([Tool(ContentId([0x44; 32])); blaze_drive::key::KINDS]);
 
-        let build_pinned = |store: &mut crate::store::CommandStore<'_, '_, _, _>,
-                            pm_name: Name,
-                            rec_key: Option<Key>| {
-            let pm_src = ContentId([0x55; 32]);
-            let mut kept = Kept::new_in(alloc);
-            kept.answer.serial = Gen(1);
-            kept.answer.by_file.entry(pm_name).or_insert_with(|| blaze_own::Vec::new_in(alloc)).push(pm_name);
-            kept.answer.rows.insert(
-                pm_name,
-                Row {
-                    key: tools.key(pm_name, &pm_src),
-                    phase: Phase::new(Stage::Scripts, 0),
-                    file: pm_name,
-                    source: pm_src,
-                    out: ContentId([0x88; 32]),
-                    serial: Gen(1),
-                    defines: blaze_own::Vec::new_in(alloc),
-                    reads: blaze_own::Vec::new_in(alloc),
-                    by_cell: blaze_own::Vec::new_in(alloc),
-                    findings: 0,
-                    inline: false,
-                    failed: false,
-                },
-            );
-            kept.causes.insert(pm_name, (Gen(1), Cause::New));
-            if let Some(k) = rec_key {
-                kept.records.insert(pm_name, k);
-            }
-            let enc = pages::encode_root_only(&kept, alloc);
-            for (k, b) in enc.puts.iter() {
-                crate::store::Store::put(store, &cx, *k, b).expect("put page");
-            }
-            let (lines_key, lines_bytes) = crate::engine_lines::Lines::new_in(alloc).record();
-            let _bas1 = crate::engine_answer_rows::publish_bas1_for_test(&lent, false, "pinned2", &tools, &kept, crate::engine_answer::Printed { names: true, bodies_whole: true, replayable: true }, (lines_key, &lines_bytes), frame, alloc).expect("publish BAS1");
-            lent.commit().expect("commit BAS1");
-            let root = crate::engine_answer::open_root(&cx, store, enc.root, alloc)
-                .expect("open root io")
-                .expect("valid root");
-            let rows_root_p = crate::engine_answer_rows::load_root(&cx, store, crate::engine_answer_rows::root_names_at("pinned2", frame).checkout.as_str())
-                .expect("load_root")
-                .expect("rows root pinned")
-                .expect("rows root readable");
-            let rows_p = crate::engine_answer_rows::load_rows(&cx, store, &rows_root_p, alloc).expect("load_rows").expect("rows readable");
-            (enc.root.0, root, rows_p)
-        };
+
 
         let pm_name = Name::new(Kind::MacroModule, crate::macros::subject_of("sqlx-macros", "0.9.0"));
 
         // 1. Missing CAS record -> MUST return Err(PinnedProbe) instead of silently Ok(None).
         let missing_key = Key(ContentId([0xde; 32]));
-        let (cert_missing, root_missing, rows_missing) = build_pinned(&mut store, pm_name, Some(missing_key));
+        let (cert_missing, root_missing, rows_missing) = build_pinned_standing(&cx, &lent, &tools, frame, alloc, &mut store, pm_name, Some(missing_key));
         let snap1 = store.snapshot_in(alloc).expect("snap1");
         let headers = Headers::Absent { since: Gen(0) };
         let stored1 = crate::engine_answer::Stored::new(&root_missing, &snap1, &headers, Check::Store, alloc).with_rows(Some(rows_missing));
@@ -3689,7 +3705,7 @@ mod shared_command_probes_dst {
         let corrupt_bytes = b"not a valid blaze_drive record";
         let corrupt_key = blaze_drive::key::content_key(corrupt_bytes);
         crate::store::Store::put(&mut store, &cx, corrupt_key, corrupt_bytes).expect("put corrupt");
-        let (cert_corrupt, root_corrupt, rows_corrupt) = build_pinned(&mut store, pm_name, Some(corrupt_key));
+        let (cert_corrupt, root_corrupt, rows_corrupt) = build_pinned_standing(&cx, &lent, &tools, frame, alloc, &mut store, pm_name, Some(corrupt_key));
         let snap2 = store.snapshot_in(alloc).expect("snap2");
         let stored2 = crate::engine_answer::Stored::new(&root_corrupt, &snap2, &headers, Check::Store, alloc).with_rows(Some(rows_corrupt));
         let res_corrupt = crate::engine_check::seed_pinned_dep_probes(
@@ -3722,7 +3738,7 @@ mod shared_command_probes_dst {
         );
         let bad_payload_key = blaze_drive::key::content_key(&bad_payload_bytes);
         crate::store::Store::put(&mut store, &cx, bad_payload_key, &bad_payload_bytes).expect("put bad payload");
-        let (cert_bad, root_bad, rows_bad) = build_pinned(&mut store, pm_name, Some(bad_payload_key));
+        let (cert_bad, root_bad, rows_bad) = build_pinned_standing(&cx, &lent, &tools, frame, alloc, &mut store, pm_name, Some(bad_payload_key));
         let snap3 = store.snapshot_in(alloc).expect("snap3");
         let stored3 = crate::engine_answer::Stored::new(&root_bad, &snap3, &headers, Check::Store, alloc).with_rows(Some(rows_bad));
         let res_bad = crate::engine_check::seed_pinned_dep_probes(
@@ -3755,7 +3771,7 @@ mod shared_command_probes_dst {
         );
         let empty_payload_key = blaze_drive::key::content_key(&empty_payload_bytes);
         crate::store::Store::put(&mut store, &cx, empty_payload_key, &empty_payload_bytes).expect("put empty payload");
-        let (cert_empty, root_empty, rows_empty) = build_pinned(&mut store, pm_name, Some(empty_payload_key));
+        let (cert_empty, root_empty, rows_empty) = build_pinned_standing(&cx, &lent, &tools, frame, alloc, &mut store, pm_name, Some(empty_payload_key));
         let snap4 = store.snapshot_in(alloc).expect("snap4");
         let stored4 = crate::engine_answer::Stored::new(&root_empty, &snap4, &headers, Check::Store, alloc).with_rows(Some(rows_empty));
         let res_empty = crate::engine_check::seed_pinned_dep_probes(

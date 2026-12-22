@@ -22,7 +22,6 @@ blaze-borrow.workspace = true
 blaze-query.workspace = true
 # `Facts`, `AdtFacts`, `CalleeFacts`: the input seam blaze-flow-lower already takes, kept so
 # both lowerings are asked the same questions until the switch.
-blaze-flow-lower.workspace = true
 # `Vec`: the lowering's scratch tables, in the allocator it is given.
 blaze-own.workspace = true
 # `BodyView`, `Checked`, `PTy`, `PNode`: the checked body read.

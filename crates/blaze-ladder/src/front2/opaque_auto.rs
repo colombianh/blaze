@@ -43,7 +43,7 @@
 use std::boxed::Box;
 use std::format;
 
-use blaze_flow_lower::InteriorPart;
+use blaze_body_lower::InteriorPart;
 use blaze_hash::HashMap;
 use blaze_id::ItemKey as LibKey;
 use blaze_own::{Alloc, Vec};

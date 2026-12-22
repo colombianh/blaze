@@ -194,29 +194,70 @@ impl<'a, W: World, C: TypeCtx> Machine<'_, '_, '_, 'a, W, C> {
                             }
                         }
                         TyView::Adt(k, args) => {
-                            let Some(adt) = self.reads.adt(k)? else {
-                                result = Some(false);
-                                continue;
-                            };
-                            let kind = adt.kind;
-                            let v_count = adt.variants.len();
-                            let mut v_field_ranges: Vec<(usize, usize), Alloc<'a>> =
-                                Vec::with_capacity_in(v_count, self.alloc);
-                            for v in adt.variants {
-                                let r = v.fields.range();
-                                v_field_ranges.push((r.start, r.end));
-                            }
-                            match kind {
-                                AdtKind::Enum => {
-                                    if v_field_ranges.is_empty() {
-                                        result = Some(true);
-                                    } else {
-                                        let mut variants: Vec<Vec<Ty, Alloc<'a>>, Alloc<'a>> =
-                                            Vec::with_capacity_in(v_field_ranges.len(), self.alloc);
-                                        let mut abort_unknown = false;
-                                        for (start, end) in v_field_ranges.into_iter().rev() {
-                                            let mut f_tys: Vec<Ty, Alloc<'a>> =
+                            // A missing ADT row is a hole of this round: result = Some(false)
+                            // must propagate through steps below like any other answer. A
+                            // continue here would skip propagation with cur already taken and
+                            // spin the outer loop forever.
+                            'adt: {
+                                let Some(adt) = self.reads.adt(k)? else {
+                                    result = Some(false);
+                                    break 'adt;
+                                };
+                                let kind = adt.kind;
+                                let v_count = adt.variants.len();
+                                let mut v_field_ranges: Vec<(usize, usize), Alloc<'a>> =
+                                    Vec::with_capacity_in(v_count, self.alloc);
+                                for v in adt.variants {
+                                    let r = v.fields.range();
+                                    v_field_ranges.push((r.start, r.end));
+                                }
+                                match kind {
+                                    AdtKind::Enum => {
+                                        if v_field_ranges.is_empty() {
+                                            result = Some(true);
+                                        } else {
+                                            let mut variants: Vec<Vec<Ty, Alloc<'a>>, Alloc<'a>> =
+                                                Vec::with_capacity_in(v_field_ranges.len(), self.alloc);
+                                            let mut abort_unknown = false;
+                                            for (start, end) in v_field_ranges.into_iter().rev() {
+                                                let mut f_tys: Vec<Ty, Alloc<'a>> =
+                                                    Vec::with_capacity_in(end.saturating_sub(start), self.alloc);
+                                                for fi in (start..end).rev() {
+                                                    let Some(adt2) = self.reads.adt(k)? else {
+                                                        abort_unknown = true;
+                                                        break;
+                                                    };
+                                                    let Some(f) = adt2.fields.get(fi).copied() else { break };
+                                                    let ptys = adt2.types;
+                                                    let ft = self.lower(ptys, f.ty, Lower::Args(args), Cause::Body)?;
+                                                    f_tys.push(ft);
+                                                }
+                                                if abort_unknown {
+                                                    break;
+                                                }
+                                                variants.push(f_tys);
+                                            }
+                                            if abort_unknown {
+                                                result = Some(false);
+                                            } else if let Some(mut first_var) = variants.pop() {
+                                                steps.push(UninhabStep::And { rest: variants, depth: depth + 1 });
+                                                if let Some(first_f) = first_var.pop() {
+                                                    steps.push(UninhabStep::Or { rest: first_var, depth: depth + 1 });
+                                                    cur = Some((first_f, depth + 1));
+                                                } else {
+                                                    // A 0-field variant is inhabited, so the enum is inhabited.
+                                                    result = Some(false);
+                                                }
+                                            } else {
+                                                result = Some(true);
+                                            }
+                                        }
+                                    }
+                                    AdtKind::Struct => {
+                                        if let Some(&(start, end)) = v_field_ranges.first() {
+                                            let mut rest: Vec<Ty, Alloc<'a>> =
                                                 Vec::with_capacity_in(end.saturating_sub(start), self.alloc);
+                                            let mut abort_unknown = false;
                                             for fi in (start..end).rev() {
                                                 let Some(adt2) = self.reads.adt(k)? else {
                                                     abort_unknown = true;
@@ -225,57 +266,22 @@ impl<'a, W: World, C: TypeCtx> Machine<'_, '_, '_, 'a, W, C> {
                                                 let Some(f) = adt2.fields.get(fi).copied() else { break };
                                                 let ptys = adt2.types;
                                                 let ft = self.lower(ptys, f.ty, Lower::Args(args), Cause::Body)?;
-                                                f_tys.push(ft);
+                                                rest.push(ft);
                                             }
                                             if abort_unknown {
-                                                break;
-                                            }
-                                            variants.push(f_tys);
-                                        }
-                                        if abort_unknown {
-                                            result = Some(false);
-                                        } else if let Some(mut first_var) = variants.pop() {
-                                            steps.push(UninhabStep::And { rest: variants, depth: depth + 1 });
-                                            if let Some(first_f) = first_var.pop() {
-                                                steps.push(UninhabStep::Or { rest: first_var, depth: depth + 1 });
-                                                cur = Some((first_f, depth + 1));
+                                                result = Some(false);
+                                            } else if let Some(first) = rest.pop() {
+                                                steps.push(UninhabStep::Or { rest, depth: depth + 1 });
+                                                cur = Some((first, depth + 1));
                                             } else {
-                                                // A 0-field variant is inhabited, so the enum is inhabited.
                                                 result = Some(false);
                                             }
                                         } else {
-                                            result = Some(true);
-                                        }
-                                    }
-                                }
-                                AdtKind::Struct => {
-                                    if let Some(&(start, end)) = v_field_ranges.first() {
-                                        let mut rest: Vec<Ty, Alloc<'a>> =
-                                            Vec::with_capacity_in(end.saturating_sub(start), self.alloc);
-                                        let mut abort_unknown = false;
-                                        for fi in (start..end).rev() {
-                                            let Some(adt2) = self.reads.adt(k)? else {
-                                                abort_unknown = true;
-                                                break;
-                                            };
-                                            let Some(f) = adt2.fields.get(fi).copied() else { break };
-                                            let ptys = adt2.types;
-                                            let ft = self.lower(ptys, f.ty, Lower::Args(args), Cause::Body)?;
-                                            rest.push(ft);
-                                        }
-                                        if abort_unknown {
-                                            result = Some(false);
-                                        } else if let Some(first) = rest.pop() {
-                                            steps.push(UninhabStep::Or { rest, depth: depth + 1 });
-                                            cur = Some((first, depth + 1));
-                                        } else {
                                             result = Some(false);
                                         }
-                                    } else {
-                                        result = Some(false);
                                     }
+                                    AdtKind::Union => result = Some(false),
                                 }
-                                AdtKind::Union => result = Some(false),
                             }
                         }
                         _ => result = Some(false),

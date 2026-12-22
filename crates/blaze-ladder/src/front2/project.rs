@@ -2037,7 +2037,7 @@ pub(super) fn lower_effect_ir_root<'n, 'a, S: NamesSource<'n>>(
     ];
     let langs = super::borrows::BorrowLangs::of(r.index);
     let facts = super::borrows::gather_facts(r, body.owner, done, langs, alloc);
-    let read_by = facts.read_by(&blaze_flow_lower::NoRegions, r.store.tys.view());
+    let read_by = facts.read_by(&blaze_body_lower::NoRegions, r.store.tys.view());
 
     let lview = body.lowered.view();
     let t = &body.typeck;
@@ -2192,7 +2192,7 @@ pub(super) fn lower_effect_ir_root<'n, 'a, S: NamesSource<'n>>(
 /// borrow check's `view`, `done`, and gathered `flow` facts (the caller is
 /// `borrows.rs::borrows_of`). Both are `None` when team body-lower/elaboration refuses a
 /// construct; the check verdict stays clean (persistence is best-effort until D119 closes).
-pub(super) fn persist_body<'n, 'a, S: NamesSource<'n>, F: blaze_flow_lower::Facts>(
+pub(super) fn persist_body<'n, 'a, S: NamesSource<'n>, F: blaze_body_lower::Facts>(
     r: &Records<'_, 'n, S>,
     body: &Body<'n>,
     view: &blaze_typeck::BodyView<'_>,
@@ -2390,7 +2390,7 @@ pub(super) fn persist_body<'n, 'a, S: NamesSource<'n>, F: blaze_flow_lower::Fact
         let manually_drop = r.index.lang("manually_drop").map(checker_of);
         let owned_box = r.index.lang("owned_box").map(checker_of);
         let needs_drop = |ty: blaze_typeck::PTy| -> blaze_body_drops::NeedsDrop {
-            fn classify<'x, F: blaze_flow_lower::Facts>(
+            fn classify<'x, F: blaze_body_lower::Facts>(
                 verified: blaze_body::Verified<'x>,
                 tys: blaze_typeck::PTys<'x>,
                 ty: blaze_typeck::PTy,
@@ -2438,7 +2438,7 @@ pub(super) fn persist_body<'n, 'a, S: NamesSource<'n>, F: blaze_flow_lower::Fact
                         if owned_box == Some(k) {
                             return NeedsDrop::Yes;
                         }
-                        let Some(f) = blaze_flow_lower::fact_or_none(flow.adt(k)) else { return NeedsDrop::Yes };
+                        let Some(f) = blaze_query::fact_or_none(flow.adt(k)) else { return NeedsDrop::Yes };
                         if f.union {
                             return NeedsDrop::No;
                         }

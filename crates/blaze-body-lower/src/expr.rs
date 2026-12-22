@@ -2052,7 +2052,7 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
             (PNode::Ptr(..) | PNode::FnPtr(..), t) if intish(t) => CastKind::ExposeAddr,
             (f, PNode::Ptr(..)) if intish(f) => CastKind::FromExposedAddr,
             (PNode::FnPtr(..), PNode::Ptr(..)) => CastKind::FnPtrToPtr,
-            (PNode::FnDef(..), PNode::FnPtr(..)) => CastKind::ReifyFnPointer,
+            (PNode::FnDef(..), PNode::FnPtr(..) | PNode::Ptr(..)) => CastKind::ReifyFnPointer,
             _ => return self.refuse(Construct::Cast, e),
         };
         let o = self.operand(operand)?;

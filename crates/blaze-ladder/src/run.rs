@@ -749,7 +749,7 @@ fn vtable_shim_plan(adts: &dyn Adts, target: Instance, ground: &PortableTys<'_>)
 /// `Missing` answer stays a `Resolve`: it is a question to ask and take the step again
 /// (`asks_again`), never a refusal of the shape.
 fn resolve_refusal<P: FrontEnd>(program: &P, adts: &dyn Adts, ground: &PortableTys<'_>, function: Named, called: Instance, error: blaze_typeck::ResolveError) -> RunError {
-    let path = blaze_flow_lower::fact_or_none(program.item_named(called.item));
+    let path = blaze_query::fact_or_none(program.item_named(called.item));
     if !matches!(error, blaze_typeck::ResolveError::Missing(_)) {
         match crate::fn_shim::builtin_shape(adts, called, ground) {
             Ok(Some(shape)) => return RunError::NoBuiltinCall { function, callee: called.item, path, shape, error },
@@ -769,7 +769,7 @@ fn note_refusal<P: FrontEnd>(program: &P, ground: &PortableTys<'_>, function: Na
     match error {
         crate::clone_shim::NoteError::Resolve(error) => {
             let at = crate::callee_shown::self_shown(program, ground.view(), called.args);
-            RunError::Resolve { function, callee: called.item, path: blaze_flow_lower::fact_or_none(program.item_named(called.item)), at, error }
+            RunError::Resolve { function, callee: called.item, path: blaze_query::fact_or_none(program.item_named(called.item)), at, error }
         }
         crate::clone_shim::NoteError::Build(error) => RunError::Build { function, error, range: None },
     }
@@ -807,7 +807,7 @@ struct FrontConsts<'p, 'k, P> {
 /// As [`FrontAdts`]'s facts: the front end's ADTs and reprs.
 impl<P: FrontEnd> LayoutFacts for FrontConsts<'_, '_, P> {
     fn adt(&self, key: ItemKey) -> Option<Adt<'_>> {
-        blaze_flow_lower::fact_or_none(self.program.adt(key))
+        blaze_query::fact_or_none(self.program.adt(key))
     }
 
     fn repr(&self, key: ItemKey) -> Result<ReprAttrs, Missing> {
@@ -856,11 +856,11 @@ impl<P: FrontEnd> ConstWorld for FrontConsts<'_, '_, P> {
     /// A tuple constructor builds its value and a `const fn` is interpreted; every other fn is
     /// refused by the evaluator as not `const`.
     fn fn_kind(&self, item: ItemKey) -> ConstFnKind {
-        let Some(i) =blaze_flow_lower::fact_or_none( self.program.fn_index(item)) else { return ConstFnKind::NotConst };
+        let Some(i) =blaze_query::fact_or_none( self.program.fn_index(item)) else { return ConstFnKind::NotConst };
         let function = self.program.function(i);
         match function.kind {
             FnKind::Ctor => {
-               blaze_flow_lower::fact_or_none( self.program.ctor_of(item)).map_or(ConstFnKind::NotConst, |(adt, variant)| ConstFnKind::Ctor { adt, variant })
+               blaze_query::fact_or_none( self.program.ctor_of(item)).map_or(ConstFnKind::NotConst, |(adt, variant)| ConstFnKind::Ctor { adt, variant })
             }
             _ if function.const_fn => ConstFnKind::Const,
             _ => ConstFnKind::NotConst,
@@ -868,7 +868,7 @@ impl<P: FrontEnd> ConstWorld for FrontConsts<'_, '_, P> {
     }
 
     fn code_id(&self, item: ItemKey) -> ContentId {
-        match blaze_flow_lower::fact_or_none(self.program.fn_index(item)) {
+        match blaze_query::fact_or_none(self.program.fn_index(item)) {
             Some(i) => self.program.code_of(i),
             None => crate::symbols::item_identity(item),
         }
@@ -891,7 +891,7 @@ impl<P: FrontEnd> ConstWorld for FrontConsts<'_, '_, P> {
     fn fn_trait_method(&self, which: blaze_build::FnTrait) -> blaze_consteval::FnTraitMethod {
         use blaze_consteval::FnTraitMethod::{Absent, Found};
         let (lang, name) = crate::front2::langs::fn_trait_method(which);
-       blaze_flow_lower::fact_or_none( self.program.lang_trait_fn(lang, name)).map_or(Absent, Found)
+       blaze_query::fact_or_none( self.program.lang_trait_fn(lang, name)).map_or(Absent, Found)
     }
 
     fn deref_method(&self, mutbl: Mutbl) -> blaze_consteval::FnTraitMethod {
@@ -900,13 +900,13 @@ impl<P: FrontEnd> ConstWorld for FrontConsts<'_, '_, P> {
             Mutbl::Not => (LangItem::Deref, "deref"),
             Mutbl::Mut => (LangItem::DerefMut, "deref_mut"),
         };
-       blaze_flow_lower::fact_or_none( self.program.lang_trait_fn(lang, name)).map_or(Absent, Found)
+       blaze_query::fact_or_none( self.program.lang_trait_fn(lang, name)).map_or(Absent, Found)
     }
 }
 
 impl<P: FrontEnd> blaze_body_eval::BodyWorld for FrontConsts<'_, '_, P> {
     fn verified(&self, item: ItemKey) -> Fetch<Option<blaze_body_eval::Bodied<'_>>> {
-        let Some(i) = blaze_flow_lower::fact_or_none(self.program.fn_index(item)) else { return Ok(None) };
+        let Some(i) = blaze_query::fact_or_none(self.program.fn_index(item)) else { return Ok(None) };
         let Some(kept) = self.kept.get(i).and_then(|k| k.as_ref()) else { return Ok(None) };
         Ok(Some(blaze_body_eval::Bodied { item, body: kept.verified(), types: kept.tys() }))
     }
@@ -921,7 +921,7 @@ impl<P: FrontEnd> blaze_body_eval::BodyWorld for FrontConsts<'_, '_, P> {
     }
 
     fn is_mut_static(&self, item: ItemKey) -> bool {
-        blaze_flow_lower::fact_or_none(self.program.static_item(item)).is_some_and(|s| s.mutable)
+        blaze_query::fact_or_none(self.program.static_item(item)).is_some_and(|s| s.mutable)
     }
 }
 
@@ -1014,7 +1014,7 @@ fn eval_consts<P: FrontEnd>(
 /// The layout's facts from the front end: each the seam's own answer.
 impl<P: FrontEnd> LayoutFacts for FrontAdts<'_, P> {
     fn adt(&self, key: ItemKey) -> Option<Adt<'_>> {
-        blaze_flow_lower::fact_or_none(self.0.adt(key))
+        blaze_query::fact_or_none(self.0.adt(key))
     }
 
     /// As front.rs read the ADT's `#[repr(..)]`.
@@ -1580,7 +1580,7 @@ fn static_image<P: FrontEnd>(
     // drops one at least, so `plain.len()` rounds bound it). A run keeps every record and
     // `StaticImage::new` refuses the first such relocation by name.
     if let Some(out) = refused {
-        let shown = |k: ItemKey|blaze_flow_lower::fact_or_none( program.item_named(k)).unwrap_or_else(|| format!("{:#x}", k.0).into_boxed_str());
+        let shown = |k: ItemKey|blaze_query::fact_or_none( program.item_named(k)).unwrap_or_else(|| format!("{:#x}", k.0).into_boxed_str());
         for _ in 0..=plain.len() {
             let mut placed: Vec<ItemKey, Global> = Vec::with_capacity_in(plain.len(), Global);
             placed.extend(plain.iter().map(|p| p.0));
@@ -2001,15 +2001,15 @@ fn filed(sink: &mut Sink<'_>, e: RunError) -> Result<(), RunError> {
 /// symbol: the survey's cause where it left the callee out ([`RunError::LeftOut`]), else
 /// [`RunError::Callee`] (a fn the walk never reached: reach.rs's `Instances` did not table it).
 fn callee_refusal<P: FrontEnd>(program: &P, function: Named, at: List, callee: Instance, gap: crate::callee_shown::CalleeGap, ground: PTys<'_>) -> RunError {
-    match blaze_flow_lower::fact_or_none(program.left_out(callee.item)) {
-        Some(why) => RunError::LeftOut { function, item: callee.item, path: blaze_flow_lower::fact_or_none(program.item_named(callee.item)), why: Box::from(why) },
+    match blaze_query::fact_or_none(program.left_out(callee.item)) {
+        Some(why) => RunError::LeftOut { function, item: callee.item, path: blaze_query::fact_or_none(program.item_named(callee.item)), why: Box::from(why) },
         None => {
-            let name = |k: ItemKey| blaze_flow_lower::fact_or_none(program.item_named(k));
+            let name = |k: ItemKey| blaze_query::fact_or_none(program.item_named(k));
             RunError::Callee {
                 function,
                 at: crate::callee_shown::args_shown(ground, at, &name),
                 callee: callee.item,
-                path: blaze_flow_lower::fact_or_none(program.item_named(callee.item)),
+                path: blaze_query::fact_or_none(program.item_named(callee.item)),
                 args: crate::callee_shown::args_shown(ground, callee.args, &name),
                 gap,
             }
@@ -2124,7 +2124,7 @@ fn build_vtable_in_tables<P: FrontEnd>(
                             true => (f.item, f.args),
                             false => program
                                 .resolve(caller_i, f.item, f.args, ground)
-                                .map_err(|error| RunError::Resolve { function: caller_name(), callee: f.item, path: blaze_flow_lower::fact_or_none(program.item_named(f.item)), at: crate::callee_shown::self_shown(program, ground.view(), f.args), error })?,
+                                .map_err(|error| RunError::Resolve { function: caller_name(), callee: f.item, path: blaze_query::fact_or_none(program.item_named(f.item)), at: crate::callee_shown::self_shown(program, ground.view(), f.args), error })?,
                         };
                         let c = crate::run::run_fact(program.fn_index(item))?.filter(|&c| program.function(c).body.is_some());
                         let Some(c) = c else {
@@ -2376,7 +2376,7 @@ fn instance_key_with<P: FrontEnd>(
 ) -> Result<InstanceKey, RunError> {
     let fail = |error| match error {
         // A key's projection the seam did not answer: named by its cause.
-        BuildError::Projection { .. } if let Some(why) =blaze_flow_lower::fact_or_none( program.last_projection()) => RunError::Projection { function: program.function(c).named(), why },
+        BuildError::Projection { .. } if let Some(why) =blaze_query::fact_or_none( program.last_projection()) => RunError::Projection { function: program.function(c).named(), why },
         error => RunError::Build { function: program.function(c).named(), error, range: None },
     };
     if let Some(target) = blaze_build::vtable_shim_of(instance, ground.view()) {
@@ -2497,19 +2497,19 @@ fn map_step_build_error<P: FrontEnd>(program: &P, i: usize, error: BuildError) -
         | BuildError::NoConstValue { item: adt, .. }
         | BuildError::NoPatConstValue { item: adt, .. }
         | BuildError::MissingRecord { item: adt }
-            if let Some(why) =blaze_flow_lower::fact_or_none( program.left_out(adt)) =>
+            if let Some(why) =blaze_query::fact_or_none( program.left_out(adt)) =>
         {
-            return RunError::LeftOut { function: name(), item: adt, path: blaze_flow_lower::fact_or_none(program.item_named(adt)), why: why.into() };
+            return RunError::LeftOut { function: name(), item: adt, path: blaze_query::fact_or_none(program.item_named(adt)), why: why.into() };
         }
-        BuildError::NoAdt { adt } => return RunError::NoAdt { function: name(), adt, path: blaze_flow_lower::fact_or_none(program.item_named(adt)) },
+        BuildError::NoAdt { adt } => return RunError::NoAdt { function: name(), adt, path: blaze_query::fact_or_none(program.item_named(adt)) },
         // An item the body reads, refused: the survey's class names it.
         BuildError::NoStatic { item, .. }
         | BuildError::NoConstValue { item, .. }
         | BuildError::NoPatConstValue { item, .. }
         | BuildError::MissingRecord { item } => {
-            return RunError::ItemRefused { function: name(), error, item, path: blaze_flow_lower::fact_or_none(program.item_named(item)) };
+            return RunError::ItemRefused { function: name(), error, item, path: blaze_query::fact_or_none(program.item_named(item)) };
         }
-        BuildError::Projection { .. } if let Some(why) =blaze_flow_lower::fact_or_none( program.last_projection()) => {
+        BuildError::Projection { .. } if let Some(why) =blaze_query::fact_or_none( program.last_projection()) => {
             return RunError::Projection { function: name(), why };
         }
         _ => None,
@@ -2891,7 +2891,7 @@ impl<'a, 'c, P: FrontEnd> BuildState<'a, 'c, P> {
             lay_states::forget_laid_in(&self.checked_bodies.coroutines, &laid_for_const, self.ground.view());
             if let Err(refusal) = pull_res {
                 let item = refusal.need.item();
-                let path = blaze_flow_lower::fact_or_none(self.program.item_named(item));
+                let path = blaze_query::fact_or_none(self.program.item_named(item));
                 filed(&mut self.survey, RunError::ConstAt { function: named, refusal, path })?;
                 return Ok(true);
             }
@@ -3089,7 +3089,7 @@ impl<'a, 'c, P: FrontEnd> BuildState<'a, 'c, P> {
             lay_states::forget_laid_in(&self.checked_bodies.coroutines, &laid_for_const, self.ground.view());
             if let Err(refusal) = pull_res {
                 let item = refusal.need.item();
-                let path = blaze_flow_lower::fact_or_none(self.program.item_named(item));
+                let path = blaze_query::fact_or_none(self.program.item_named(item));
                 return Err(RunError::ConstAt { function: self.program.function(ci).named(), refusal, path });
             }
         }
@@ -4131,14 +4131,14 @@ mod missing_record_retry_tests {
     impl FrontEnd for LazyMissingFront<'_> {
         fn fn_count(&self) -> usize { FrontEnd::fn_count(&self.inner) }
         fn function(&self, i: usize) -> FnFacts<'_> { FrontEnd::function(&self.inner, i) }
-        fn c_variadic(&self, key: ItemKey) -> blaze_consteval::Answer<u32, blaze_flow_lower::HeadNeed>  {
+        fn c_variadic(&self, key: ItemKey) -> blaze_consteval::Answer<u32, blaze_borrow::HeadNeed>  {
             FrontEnd::c_variadic(&self.inner, key)
         }
         fn legacy_const_generics(&self, key: ItemKey) -> &[u32] { FrontEnd::legacy_const_generics(&self.inner, key) }
-        fn fn_abi(&self, key: ItemKey) -> blaze_consteval::Answer<Abi, blaze_flow_lower::HeadNeed>  {
+        fn fn_abi(&self, key: ItemKey) -> blaze_consteval::Answer<Abi, blaze_borrow::HeadNeed>  {
             FrontEnd::fn_abi(&self.inner, key)
         }
-        fn entry(&self) -> blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>  {
+        fn entry(&self) -> blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>  {
             FrontEnd::entry(&self.inner)
         }
         fn types(&self) -> PTys<'_> { FrontEnd::types(&self.inner) }
@@ -4146,13 +4146,13 @@ mod missing_record_retry_tests {
         fn resolve(&self, i: usize, item: ItemKey, args: List, ground: &mut PortableTys<'_>) -> Result<(ItemKey, List), ResolveError> {
             FrontEnd::resolve(&self.inner, i, item, args, ground)
         }
-        fn holds(&self, i: usize, trait_: ItemKey, ty: PTy, ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,ResolveError>  {
+        fn holds(&self, i: usize, trait_: ItemKey, ty: PTy, ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,ResolveError>  {
             FrontEnd::holds(&self.inner, i, trait_, ty, ground)
         }
-        fn adt_drop_impl(&self, i: usize, drop_trait: ItemKey, adt: ItemKey, alloc: Alloc<'_>) -> Result<blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>, ResolveError>  {
+        fn adt_drop_impl(&self, i: usize, drop_trait: ItemKey, adt: ItemKey, alloc: Alloc<'_>) -> Result<blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>, ResolveError>  {
             FrontEnd::adt_drop_impl(&self.inner, i, drop_trait, adt, alloc)
         }
-        fn make_asked(&mut self, _i: usize) -> Result<blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>,RunError>  {
+        fn make_asked(&mut self, _i: usize) -> Result<blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>,RunError>  {
             match (|| {
                 self.make_asked_calls += 1;
                 let pending = core::mem::replace(self.asked.get_mut(), blaze_own::AVec::new_in(self.alloc));
@@ -4173,15 +4173,15 @@ mod missing_record_retry_tests {
             }
         }
         fn sig(&self, i: usize) -> FnSig<'_> { FrontEnd::sig(&self.inner, i) }
-        fn fn_index(&self, key: ItemKey) -> blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>  {
+        fn fn_index(&self, key: ItemKey) -> blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>  {
             FrontEnd::fn_index(&self.inner, key)
         }
         fn check_all(&mut self) -> Result<CheckedBodies, RunError> { FrontEnd::check_all(&mut self.inner) }
         fn restore_checked(&mut self, checked: &mut [Option<Checked<'static>>]) { FrontEnd::restore_checked(&mut self.inner, checked) }
-        fn body_reads(&self, i: usize, checked: &Checked<'static>) -> blaze_consteval::Answer<crate::front2::body_reads::ReadsDigest, blaze_flow_lower::HeadNeed>  {
+        fn body_reads(&self, i: usize, checked: &Checked<'static>) -> blaze_consteval::Answer<crate::front2::body_reads::ReadsDigest, blaze_borrow::HeadNeed>  {
             FrontEnd::body_reads(&self.inner, i, checked)
         }
-        fn check_one(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<(usize, Checked<'static>), blaze_flow_lower::HeadNeed>, RunError>  {
+        fn check_one(&mut self, key: ItemKey) -> Result<blaze_consteval::Answer<(usize, Checked<'static>), blaze_borrow::HeadNeed>, RunError>  {
             if self.prechecked.is_none() {
                 self.prechecked = Some(FrontEnd::check_all(&mut self.inner)?);
             }
@@ -4192,63 +4192,63 @@ mod missing_record_retry_tests {
                 }
             }))
         }
-        fn evaluates_at_args(&self) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>  {
+        fn evaluates_at_args(&self) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>  {
             Answer::have(self.prechecked.is_some())
         }
-        fn fn_lang(&self, l: FnLang) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+        fn fn_lang(&self, l: FnLang) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
             FrontEnd::fn_lang(&self.inner, l)
         }
-        fn drop_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_flow_lower::HeadNeed>  {
+        fn drop_trait(&self) -> blaze_consteval::Answer<(ItemKey, Option<ItemKey>), blaze_borrow::HeadNeed>  {
             FrontEnd::drop_trait(&self.inner)
         }
-        fn lang_item(&self, item: LangItem) -> Result<blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>, LangRefusal>  {
+        fn lang_item(&self, item: LangItem) -> Result<blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>, LangRefusal>  {
             FrontEnd::lang_item(&self.inner, item)
         }
-        fn lang_trait_fn(&self, trait_: LangItem, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+        fn lang_trait_fn(&self, trait_: LangItem, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
             FrontEnd::lang_trait_fn(&self.inner, trait_, name)
         }
-        fn object_trait(&self, t: ItemKey) -> blaze_consteval::Answer<blaze_build::vtable::ObjectTrait<'_>, blaze_flow_lower::HeadNeed>  {
+        fn object_trait(&self, t: ItemKey) -> blaze_consteval::Answer<blaze_build::vtable::ObjectTrait<'_>, blaze_borrow::HeadNeed>  {
             FrontEnd::object_trait(&self.inner, t)
         }
-        fn adt(&self, key: ItemKey) -> blaze_consteval::Answer<Adt<'_>, blaze_flow_lower::HeadNeed>  {
+        fn adt(&self, key: ItemKey) -> blaze_consteval::Answer<Adt<'_>, blaze_borrow::HeadNeed>  {
             FrontEnd::adt(&self.inner, key)
         }
-        fn item_named(&self, key: ItemKey) -> blaze_consteval::Answer<crate::front2::by_origin::Shown, blaze_flow_lower::HeadNeed>  {
+        fn item_named(&self, key: ItemKey) -> blaze_consteval::Answer<crate::front2::by_origin::Shown, blaze_borrow::HeadNeed>  {
             FrontEnd::item_named(&self.inner, key)
         }
-        fn type_names(&self) -> blaze_consteval::Answer<&dyn blaze_build::type_name::TypeNames, blaze_flow_lower::HeadNeed>  {
+        fn type_names(&self) -> blaze_consteval::Answer<&dyn blaze_build::type_name::TypeNames, blaze_borrow::HeadNeed>  {
             FrontEnd::type_names(&self.inner)
         }
-        fn left_out(&self, _key: ItemKey) -> blaze_consteval::Answer<&str, blaze_flow_lower::HeadNeed>  {
+        fn left_out(&self, _key: ItemKey) -> blaze_consteval::Answer<&str, blaze_borrow::HeadNeed>  {
             match self.left_out_why {
                 Some(why) => Answer::have(why),
                 None => Answer::absent(),
             }
         }
-        fn nounwind(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>  {
+        fn nounwind(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>  {
             FrontEnd::nounwind(&self.inner, key)
         }
         fn fn_attrs(&self, key: ItemKey) -> blaze_lir::func::FnAttrs { FrontEnd::fn_attrs(&self.inner, key) }
-        fn track_caller(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_flow_lower::HeadNeed>  {
+        fn track_caller(&self, key: ItemKey) -> blaze_consteval::Answer<bool, blaze_borrow::HeadNeed>  {
             FrontEnd::track_caller(&self.inner, key)
         }
-        fn rust_start(&self) -> blaze_consteval::Answer<&crate::front2::start::RustStart, blaze_flow_lower::HeadNeed>  {
+        fn rust_start(&self) -> blaze_consteval::Answer<&crate::front2::start::RustStart, blaze_borrow::HeadNeed>  {
             FrontEnd::rust_start(&self.inner)
         }
-        fn lang_named(&self, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+        fn lang_named(&self, name: &str) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
             FrontEnd::lang_named(&self.inner, name)
         }
         fn static_records(&self) -> &[(ItemKey, DataRecord<Global>)] { FrontEnd::static_records(&self.inner) }
-        fn int_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<u128, blaze_flow_lower::HeadNeed>  {
+        fn int_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<u128, blaze_borrow::HeadNeed>  {
             FrontEnd::int_lit(&self.inner, owner, e)
         }
-        fn int_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<u128, blaze_flow_lower::HeadNeed>  {
+        fn int_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<u128, blaze_borrow::HeadNeed>  {
             FrontEnd::int_pat(&self.inner, owner, p)
         }
-        fn string(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[u8], blaze_flow_lower::HeadNeed>  {
+        fn string(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[u8], blaze_borrow::HeadNeed>  {
             FrontEnd::string(&self.inner, owner, e)
         }
-        fn normalize(&self, trait_: ItemKey, name: blaze_typeck::Name, args: &[PTy], ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<PTy, blaze_flow_lower::HeadNeed>, ResolveError>  {
+        fn normalize(&self, trait_: ItemKey, name: blaze_typeck::Name, args: &[PTy], ground: &mut PortableTys<'_>) -> Result<blaze_consteval::Answer<PTy, blaze_borrow::HeadNeed>, ResolveError>  {
             FrontEnd::normalize(&self.inner, trait_, name, args, ground)
         }
         fn repr(&self, key: ItemKey) -> Result<ReprAttrs, Missing> {
@@ -4263,83 +4263,83 @@ mod missing_record_retry_tests {
             }
             FrontEnd::valid_range(&self.inner, key)
         }
-        fn intrinsic(&self, item: ItemKey) -> blaze_consteval::Answer<blaze_build::Intrinsic, blaze_flow_lower::HeadNeed>  {
+        fn intrinsic(&self, item: ItemKey) -> blaze_consteval::Answer<blaze_build::Intrinsic, blaze_borrow::HeadNeed>  {
             FrontEnd::intrinsic(&self.inner, item)
         }
-        fn static_item(&self, key: ItemKey) -> blaze_consteval::Answer<StaticItem, blaze_flow_lower::HeadNeed>  {
+        fn static_item(&self, key: ItemKey) -> blaze_consteval::Answer<StaticItem, blaze_borrow::HeadNeed>  {
             FrontEnd::static_item(&self.inner, key)
         }
-        fn foreign_static(&self, key: ItemKey) -> blaze_consteval::Answer<&str, blaze_flow_lower::HeadNeed>  {
+        fn foreign_static(&self, key: ItemKey) -> blaze_consteval::Answer<&str, blaze_borrow::HeadNeed>  {
             FrontEnd::foreign_static(&self.inner, key)
         }
-        fn discriminant(&self, adt: ItemKey, variant: u32) -> Result<blaze_consteval::Answer<i128, blaze_flow_lower::HeadNeed>, Missing>  {
+        fn discriminant(&self, adt: ItemKey, variant: u32) -> Result<blaze_consteval::Answer<i128, blaze_borrow::HeadNeed>, Missing>  {
             if self.withhold_discriminant && self.filled.scan_for(&(AskedKind::Discriminant, adt)).is_none() {
                 return Err(self.note_missing(AskedKind::Discriminant, adt));
             }
             FrontEnd::discriminant(&self.inner, adt, variant)
         }
-        fn ctor_of(&self, key: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_flow_lower::HeadNeed>  {
+        fn ctor_of(&self, key: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_borrow::HeadNeed>  {
             FrontEnd::ctor_of(&self.inner, key)
         }
         fn code_of(&self, i: usize) -> ContentId { FrontEnd::code_of(&self.inner, i) }
         // The rest forwarded to the inner program (the seam has no default answer to give: a
         // double answering "none" would be the fallback the defaults were removed for).
-        fn specialized_row(&self, i: usize, args: &[PTy], ground: PTys<'_>) -> blaze_consteval::Answer<usize, blaze_flow_lower::HeadNeed>  {
+        fn specialized_row(&self, i: usize, args: &[PTy], ground: PTys<'_>) -> blaze_consteval::Answer<usize, blaze_borrow::HeadNeed>  {
             FrontEnd::specialized_row(&self.inner, i, args, ground)
         }
-        fn specialize_inline_for(&mut self, i: usize, args: &[PTy], ground: PTys<'_>) -> Result<blaze_consteval::Answer<(usize, Option<Checked<'static>>), blaze_flow_lower::HeadNeed>, RunError>  {
+        fn specialize_inline_for(&mut self, i: usize, args: &[PTy], ground: PTys<'_>) -> Result<blaze_consteval::Answer<(usize, Option<Checked<'static>>), blaze_borrow::HeadNeed>, RunError>  {
             FrontEnd::specialize_inline_for(&mut self.inner, i, args, ground)
         }
         fn soft_float_routines(&self, alloc: Alloc<'_>) -> crate::front2::builtins_shim::Builtins { FrontEnd::soft_float_routines(&self.inner, alloc) }
-        fn termination_report(&self) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+        fn termination_report(&self) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
             FrontEnd::termination_report(&self.inner)
         }
         fn caller_site(&self, owner: ItemKey, expr: ExprId) -> Result<blaze_build::CallerSite<'_>, blaze_build::SiteGap> { FrontEnd::caller_site(&self.inner, owner, expr) }
         fn caller_site_at(&self, owner: ItemKey, offset: u32) -> Result<blaze_build::CallerSite<'_>, blaze_build::SiteGap> { FrontEnd::caller_site_at(&self.inner, owner, offset) }
         fn def_site(&self, item: ItemKey) -> Result<blaze_build::CallerSite<'_>, blaze_build::SiteGap> { FrontEnd::def_site(&self.inner, item) }
-        fn expr_site(&self, owner: ItemKey, expr: ExprId) -> blaze_consteval::Answer<u32, blaze_flow_lower::HeadNeed>  {
+        fn expr_site(&self, owner: ItemKey, expr: ExprId) -> blaze_consteval::Answer<u32, blaze_borrow::HeadNeed>  {
             FrontEnd::expr_site(&self.inner, owner, expr)
         }
         fn source_position(&self, item: ItemKey, site: u32) -> Result<(u32, u32), crate::seam::PositionGap> { FrontEnd::source_position(&self.inner, item, site) }
-        fn coroutine_recipe(&self, owner: ItemKey, ordinal: u32) -> Result<blaze_consteval::Answer<&blaze_flow_lower::state_recipe::StateRecipe<Global>, blaze_flow_lower::HeadNeed>, blaze_flow_lower::Refusal>  {
+        fn coroutine_recipe(&self, owner: ItemKey, ordinal: u32) -> Result<blaze_consteval::Answer<&blaze_body::state_recipe::StateRecipe<Global>, blaze_borrow::HeadNeed>, blaze_flow_lower::Refusal>  {
             FrontEnd::coroutine_recipe(&self.inner, owner, ordinal)
         }
-        fn opaque_of(&self, opaque: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_flow_lower::HeadNeed>  {
+        fn opaque_of(&self, opaque: ItemKey) -> blaze_consteval::Answer<(ItemKey, u32), blaze_borrow::HeadNeed>  {
             FrontEnd::opaque_of(&self.inner, opaque)
         }
         fn opaque_filed(&self, opaque: ItemKey) -> ItemKey { FrontEnd::opaque_filed(&self.inner, opaque) }
         fn alias_definer(&self, alias: ItemKey) -> Result<ItemKey, crate::front2::tait::DefinerMiss> { FrontEnd::alias_definer(&self.inner, alias) }
-        fn last_projection(&self) -> blaze_consteval::Answer<Box<str>, blaze_flow_lower::HeadNeed>  {
+        fn last_projection(&self) -> blaze_consteval::Answer<Box<str>, blaze_borrow::HeadNeed>  {
             FrontEnd::last_projection(&self.inner)
         }
-        fn const_record(&self, item: ItemKey) -> blaze_consteval::Answer<&DataRecord<Global>, blaze_flow_lower::HeadNeed>  {
+        fn const_record(&self, item: ItemKey) -> blaze_consteval::Answer<&DataRecord<Global>, blaze_borrow::HeadNeed>  {
             FrontEnd::const_record(&self.inner, item)
         }
         fn const_at(&mut self, need: crate::front2::const_at::ConstNeed, from: PTys<'_>, args: &[PTy], build: crate::front2::const_at::BuildFacts<'_>) -> Result<DataRecord<Global>, crate::front2::const_at::ConstAtWhy> {
             FrontEnd::const_at(&mut self.inner, need, from, args, build)
         }
-        fn const_fn_instance(&self, key: blaze_build::InstanceKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> blaze_consteval::Answer<Instance, blaze_flow_lower::HeadNeed>  {
+        fn const_fn_instance(&self, key: blaze_build::InstanceKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> blaze_consteval::Answer<Instance, blaze_borrow::HeadNeed>  {
             FrontEnd::const_fn_instance(&self.inner, key, ground, scratch)
         }
-        fn const_vtable_ref(&self, key: VtableKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> blaze_consteval::Answer<VtableRef, blaze_flow_lower::HeadNeed>  {
+        fn const_vtable_ref(&self, key: VtableKey, ground: &mut PortableTys<'_>, scratch: Alloc<'_>) -> blaze_consteval::Answer<VtableRef, blaze_borrow::HeadNeed>  {
             FrontEnd::const_vtable_ref(&self.inner, key, ground, scratch)
         }
-        fn format_template(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[blaze_build::FmtPiece<'_>], blaze_flow_lower::HeadNeed>  {
+        fn format_template(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<&[blaze_build::FmtPiece<'_>], blaze_borrow::HeadNeed>  {
             FrontEnd::format_template(&self.inner, owner, e)
         }
-        fn fmt_argument_new(&self, trait_: blaze_typeck::FmtTrait) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+        fn fmt_argument_new(&self, trait_: blaze_typeck::FmtTrait) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
             FrontEnd::fmt_argument_new(&self.inner, trait_)
         }
-        fn fmt_argument_adt(&self) -> blaze_consteval::Answer<ItemKey, blaze_flow_lower::HeadNeed>  {
+        fn fmt_argument_adt(&self) -> blaze_consteval::Answer<ItemKey, blaze_borrow::HeadNeed>  {
             FrontEnd::fmt_argument_adt(&self.inner)
         }
-        fn float_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<(u64, u32), blaze_flow_lower::HeadNeed>  {
+        fn float_lit(&self, owner: ItemKey, e: ExprId) -> blaze_consteval::Answer<(u64, u32), blaze_borrow::HeadNeed>  {
             FrontEnd::float_lit(&self.inner, owner, e)
         }
-        fn float_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<(u64, u32), blaze_flow_lower::HeadNeed>  {
+        fn float_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<(u64, u32), blaze_borrow::HeadNeed>  {
             FrontEnd::float_pat(&self.inner, owner, p)
         }
-        fn str_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<&[u8], blaze_flow_lower::HeadNeed>  {
+        fn str_pat(&self, owner: ItemKey, p: PatId) -> blaze_consteval::Answer<&[u8], blaze_borrow::HeadNeed>  {
             FrontEnd::str_pat(&self.inner, owner, p)
         }
     }
@@ -4464,7 +4464,7 @@ pub extern \"C\" fn main() -> i32 {
         lazy.withhold_repr = true;
         lazy.withhold_valid_range = true;
         lazy.withhold_discriminant = true;
-        let main_i = blaze_flow_lower::fact_or_none(lazy.entry()).expect("main entry");
+        let main_i = blaze_query::fact_or_none(lazy.entry()).expect("main entry");
         let main_key = lazy.function(main_i).key;
         let mut name = blaze_own::Vec::new_in(alloc);
         let ground = PortableTys::new_in(alloc);
@@ -4487,7 +4487,7 @@ pub extern \"C\" fn main() -> i32 {
         unfillable.prechecked = Some(FrontEnd::check_all(&mut unfillable.inner).expect("check_all"));
         unfillable.withhold_discriminant = true;
         unfillable.can_fill = false;
-        let main_i = blaze_flow_lower::fact_or_none(unfillable.entry()).expect("main entry");
+        let main_i = blaze_query::fact_or_none(unfillable.entry()).expect("main entry");
         let main_key = unfillable.function(main_i).key;
         let mut name = blaze_own::Vec::new_in(alloc);
         crate::symbols::encode_instance(main_key, List::EMPTY, ground.view(), alloc, &mut name).expect("encode main");
@@ -4508,7 +4508,7 @@ pub extern \"C\" fn main() -> i32 {
         left.prechecked = Some(FrontEnd::check_all(&mut left.inner).expect("check_all"));
         left.withhold_discriminant = true;
         left.left_out_why = Some("adt head refused");
-        let main_i = blaze_flow_lower::fact_or_none(left.entry()).expect("main entry");
+        let main_i = blaze_query::fact_or_none(left.entry()).expect("main entry");
         let main_key = left.function(main_i).key;
         let mut name = blaze_own::Vec::new_in(alloc);
         crate::symbols::encode_instance(main_key, List::EMPTY, ground.view(), alloc, &mut name).expect("encode main");

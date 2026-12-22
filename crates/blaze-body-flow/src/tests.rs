@@ -388,7 +388,7 @@ mod d119_oracle_parity {
     use blaze_body_lower::BodyFacts;
     use blaze_build::layout::{LayoutFacts, Missing, ReprAttrs, ValidRange};
     use blaze_build::{Abi, Adts, OverflowChecks, Panic, Subst};
-    use blaze_flow_lower::{AdtFacts, CalleeFacts, Facts};
+    use blaze_body_lower::{AdtFacts, CalleeFacts, Facts};
     use blaze_lir::eval::{Outcome, Val, run_in};
     use blaze_own::Alloc;
     use blaze_typeck::fixture::Fx;
@@ -473,175 +473,175 @@ mod d119_oracle_parity {
     }
 
     impl Facts for OracleWorld<'_> {
-        fn regions(&self) -> &dyn blaze_flow_lower::RegionFacts {
-            &blaze_flow_lower::NoRegions
+        fn regions(&self) -> &dyn blaze_typeck::region_facts::RegionFacts {
+            &blaze_body_lower::NoRegions
         }
-        fn region_tys(&self) -> blaze_flow_lower::Answer<PTys<'_>, blaze_flow_lower::HeadNeed> {
+        fn region_tys(&self) -> blaze_query::Answer<PTys<'_>, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn adt_variances(&self, _: ItemKey) -> blaze_flow_lower::Answer<&[blaze_flow_lower::Variance], blaze_flow_lower::HeadNeed> {
+        fn adt_variances(&self, _: ItemKey) -> blaze_query::Answer<&[blaze_borrow::Variance], blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn implied_bounds(&self) -> blaze_flow_lower::Answer<(&[(u32, blaze_flow_lower::Region)], &[(blaze_flow_lower::Region, blaze_flow_lower::Region)]), blaze_flow_lower::HeadNeed> {
+        fn implied_bounds(&self) -> blaze_query::Answer<(&[(u32, blaze_typeck::regions::Region)], &[(blaze_typeck::regions::Region, blaze_typeck::regions::Region)]), blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn constant_initializer(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+        fn constant_initializer(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
             if (|| {
                 false
-            })() { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }
+            })() { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
         }
-        fn fn_binders(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+        fn fn_binders(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
             if (|| {
                 true
-            })() { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }
+            })() { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
         }
-        fn closure_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+        fn closure_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
             if (|| {
                 false
-            })() { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }
+            })() { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
         }
-        fn closure_requirements(&self, _: ExprId) -> &[blaze_flow_lower::Requirement] {
+        fn closure_requirements(&self, _: ExprId) -> &[blaze_body_lower::Requirement] {
             &[]
         }
-        fn async_bodies_checked(&self) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+        fn async_bodies_checked(&self) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
             if (|| {
                 false
-            })() { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }
+            })() { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
         }
-        fn is_future(&self, _: PTy) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
+        fn is_future(&self, _: PTy) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn shape(&self, _: ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::Shape<'_>, blaze_flow_lower::HeadNeed> {
+        fn shape(&self, _: ItemKey) -> blaze_query::Answer<blaze_body_lower::Shape<'_>, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn object_trait_lifetimes(&self, _: ItemKey) -> blaze_flow_lower::Answer<bool, blaze_flow_lower::HeadNeed> {
+        fn object_trait_lifetimes(&self, _: ItemKey) -> blaze_query::Answer<bool, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn call_bounds(&self, _: ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::CallBounds<'_>, blaze_flow_lower::HeadNeed> {
+        fn call_bounds(&self, _: ItemKey) -> blaze_query::Answer<blaze_body_lower::CallBounds<'_>, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn trait_lifetimes(&self, _: ItemKey) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+        fn trait_lifetimes(&self, _: ItemKey) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn alias_lifetimes(&self, _: ItemKey, _: Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+        fn alias_lifetimes(&self, _: ItemKey, _: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn ties(&self, _: ItemKey) -> blaze_flow_lower::Answer<blaze_flow_lower::Ties<'_>, blaze_flow_lower::HeadNeed> {
+        fn ties(&self, _: ItemKey) -> blaze_query::Answer<blaze_body_lower::Ties<'_>, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn field_param(&self, _: ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+        fn field_param(&self, _: ItemKey, _: u32, _: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<blaze_flow_lower::FieldLead, blaze_flow_lower::HeadNeed> {
+        fn field_lead(&self, _: ItemKey, _: u32, _: u32) -> blaze_query::Answer<blaze_body_lower::FieldLead, blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> blaze_flow_lower::Answer<&[blaze_flow_lower::FieldRegion], blaze_flow_lower::HeadNeed> {
+        fn field_regions(&self, _: ItemKey, _: u32, _: u32) -> blaze_query::Answer<&[blaze_borrow::FieldRegion], blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn copy_args(&self, _: ItemKey) -> blaze_flow_lower::Answer<&[bool], blaze_flow_lower::HeadNeed> {
+        fn copy_args(&self, _: ItemKey) -> blaze_query::Answer<&[bool], blaze_borrow::HeadNeed> {
             match (|| {
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn adt(&self, k: ItemKey) -> blaze_flow_lower::Answer<AdtFacts, blaze_flow_lower::HeadNeed> {
+        fn adt(&self, k: ItemKey) -> blaze_query::Answer<AdtFacts, blaze_borrow::HeadNeed> {
             match (|| {
                 if self.enum_key == Some(k) {
                     return Some(AdtFacts { copy: true, drop_impl: false, needs_drop: false, lifetimes: 0, union: false, is_enum: true, is_box: false });
                 }
                 Some(AdtFacts { copy: true, drop_impl: false, needs_drop: false, lifetimes: 0, union: false, is_enum: false, is_box: false })
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn callee(&self, _: ItemKey) -> blaze_flow_lower::Answer<CalleeFacts, blaze_flow_lower::HeadNeed> {
+        fn callee(&self, _: ItemKey) -> blaze_query::Answer<CalleeFacts, blaze_borrow::HeadNeed> {
             match (|| {
                 Some(CalleeFacts { writes_lifetimes: false, self_ref: false, c_variadic: false })
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn field(&self, k: ItemKey, _: u32, name: Name) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+        fn field(&self, k: ItemKey, _: u32, name: Name) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
             match (|| {
                 if self.struct_key == Some(k) {
                     return self.struct_fields.iter().position(|f| f.name == name).and_then(|i| u32::try_from(i).ok());
                 }
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn field_count(&self, k: ItemKey, v: u32) -> blaze_flow_lower::Answer<u32, blaze_flow_lower::HeadNeed> {
+        fn field_count(&self, k: ItemKey, v: u32) -> blaze_query::Answer<u32, blaze_borrow::HeadNeed> {
             match (|| {
                 if self.struct_key == Some(k) {
                     return u32::try_from(self.struct_fields.len()).ok();
@@ -651,14 +651,14 @@ mod d119_oracle_parity {
                 }
                 None
             })() {
-                Some(v) => blaze_flow_lower::Answer::have(v),
-                None => blaze_flow_lower::Answer::absent(),
+                Some(v) => blaze_query::Answer::have(v),
+                None => blaze_query::Answer::absent(),
             }
         }
-        fn param_copy(&self, _: u32) -> blaze_flow_lower::Answer<(), blaze_flow_lower::HeadNeed> {
+        fn param_copy(&self, _: u32) -> blaze_query::Answer<(), blaze_borrow::HeadNeed> {
             if (|| {
                 false
-            })() { blaze_flow_lower::Answer::have(()) } else { blaze_flow_lower::Answer::absent() }
+            })() { blaze_query::Answer::have(()) } else { blaze_query::Answer::absent() }
         }
     }
 
