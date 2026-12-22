@@ -360,7 +360,8 @@ fn a_kept_body_restores_to_the_fresh_lowering() {
     let view = b.view(owner, root);
     let bytes = crate::keep(&view, &c, &Plain, heap()).expect("kept");
     let fresh = lower(&view, &c, &Plain, heap()).expect("lowered");
-    let kept = blaze_body::kept::open(&bytes, heap()).expect("opens");
+    let aligned = blaze_body::kept::AlignedIn::copy_from(&bytes, heap());
+    let kept = blaze_body::kept::open(&aligned, heap()).expect("opens");
     let restored = blaze_body::encode(&kept.verified().body(), heap());
     let original = blaze_body::encode(&fresh.view(), heap());
     assert!(restored[..] == original[..], "the restored body is the fresh lowering's");
@@ -1298,7 +1299,8 @@ fn become_and_inline_asm_lower_and_verify() {
         Err(e) => panic!("{e:?}"),
     };
     let kept_bytes = crate::keep(&bv, &ck, &Plain, heap()).expect("asm body keeps cleanly");
-    let kept = blaze_body::kept::open(&kept_bytes, heap()).expect("kept asm record reopens cleanly");
+    let aligned = blaze_body::kept::AlignedIn::copy_from(&kept_bytes, heap());
+    let kept = blaze_body::kept::open(&aligned, heap()).expect("kept asm record reopens cleanly");
     assert_eq!(kept.verified().asms(), 1, "kept body must preserve its AsmRow");
     assert_eq!(kept.verified().asm(0).ops.len(), 3, "AsmRow must preserve all 3 operands");
 }

@@ -25,7 +25,8 @@ fn with_kept<'a, P: FrontEnd, R>(
             what: "a `.do` machine body lower refused a construct",
         })
     })?;
-    let kept = blaze_body::kept::open(&bytes, alloc).map_err(|_| {
+    let aligned = blaze_body::kept::AlignedIn::copy_from(&bytes, alloc);
+    let kept = blaze_body::kept::open(&aligned, alloc).map_err(|_| {
         DoMachineError::Build(blaze_body_build::BuildError::Malformed {
             stmt: None,
             what: "a `.do` machine body's kept record did not open",

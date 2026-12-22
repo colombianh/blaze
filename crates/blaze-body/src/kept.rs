@@ -17,6 +17,7 @@
 //! kept record's `table`, beside the body, not inside it.
 #![blaze::sans_io]
 
+pub use blaze_format_core::AlignedIn;
 use blaze_format_core::{FormatError, Own, Placed, Record, Slice, Unfit, Writer, WriterOpts, open_as};
 use blaze_own::Vec;
 use blaze_typeck::{ContentHash, PNode, PTy, PTys, StableHasher};

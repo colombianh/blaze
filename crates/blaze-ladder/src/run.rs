@@ -936,14 +936,14 @@ fn eval_consts<P: FrontEnd>(
     alloc: Alloc<'static>,
 ) -> Result<Vec<(ItemKey, DataRecord<Global>), Global>, RunError> {
     let fn_count = program.fn_count();
-    let mut raw_kept: Vec<Option<blaze_own::AVec<'static, u8>>, Global> = Vec::with_capacity_in(fn_count, Global);
+    let mut raw_kept: Vec<Option<blaze_body::kept::AlignedIn<Alloc<'static>>>, Global> = Vec::with_capacity_in(fn_count, Global);
     for i in 0..fn_count {
         let function = program.function(i);
         let bytes = if function.body.is_some()
             && let Some(done) = checked.get(i).and_then(|c| c.as_ref())
         {
             match keep_frontend_body(program, i, done, checked, alloc) {
-                Ok(bytes) => Some(bytes),
+                Ok(bytes) => Some(blaze_body::kept::AlignedIn::copy_from(&bytes, alloc)),
                 Err(_) => None,
             }
         } else {

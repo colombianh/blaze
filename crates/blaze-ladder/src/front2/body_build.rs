@@ -76,7 +76,8 @@ pub(crate) fn build_fn_body<'a, P: FrontEnd, A: core::alloc::Allocator + Copy>(
 ) -> Result<Built<A>, BuildError> {
     let owner = program.function(fn_index).key;
     let bytes = keep_frontend_body(program, fn_index, done, checked, alloc).map_err(keep_refused)?;
-    let kept = blaze_body::kept::open(&bytes, alloc).map_err(|_| BuildError::Keep { retryable: false })?;
+    let aligned = blaze_body::kept::AlignedIn::copy_from(&bytes, alloc);
+    let kept = blaze_body::kept::open(&aligned, alloc).map_err(|_| BuildError::Keep { retryable: false })?;
     let tys = kept.tys();
     let elab = elaborate_kept(program, fn_index, &kept, done, alloc)?;
     let verified = blaze_body::verify(&elab).map_err(|_| BuildError::Malformed {
@@ -99,7 +100,8 @@ pub(crate) fn build_closure_body<'a, P: FrontEnd, A: core::alloc::Allocator + Co
     out_alloc: A,
 ) -> Result<Built<A>, BuildError> {
     let bytes = keep_frontend_closure_body(program, fn_index, ordinal, done, checked, alloc).map_err(keep_refused)?;
-    let kept = blaze_body::kept::open(&bytes, alloc).map_err(|_| BuildError::Keep { retryable: false })?;
+    let aligned = blaze_body::kept::AlignedIn::copy_from(&bytes, alloc);
+    let kept = blaze_body::kept::open(&aligned, alloc).map_err(|_| BuildError::Keep { retryable: false })?;
     let tys = kept.tys();
     let elab = elaborate_kept(program, fn_index, &kept, done, alloc)?;
     let verified = blaze_body::verify(&elab).map_err(|_| BuildError::Malformed {

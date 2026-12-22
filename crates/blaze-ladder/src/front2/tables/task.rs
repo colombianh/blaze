@@ -4336,7 +4336,8 @@ mod kept_body_tests {
                                         let _ = write!(s, "keep closure `{}`#{}: {e:?}", function.path, of.ordinal);
                                         (keep_retryable(&e), s)
                                     })?;
-                                    let kept = blaze_body::kept::open(&kept_bytes, out_alloc).map_err(|e| {
+                                    let aligned_bytes = blaze_body::kept::AlignedIn::copy_from(&kept_bytes, out_alloc);
+                                    let kept = blaze_body::kept::open(&aligned_bytes, out_alloc).map_err(|e| {
                                         let mut s = AString::new_in(out_alloc);
                                         let _ = write!(s, "open closure `{}`#{}: {e:?}", function.path, of.ordinal);
                                         (false, s)
@@ -4430,7 +4431,8 @@ mod kept_body_tests {
                                     let _ = write!(s, "keep `{}`: {e:?}", function.path);
                                     (keep_retryable(&e), s)
                                 })?;
-                                let kept = blaze_body::kept::open(&kept_bytes, out_alloc).map_err(|e| {
+                                let aligned_bytes = blaze_body::kept::AlignedIn::copy_from(&kept_bytes, out_alloc);
+                                let kept = blaze_body::kept::open(&aligned_bytes, out_alloc).map_err(|e| {
                                     let mut s = AString::new_in(out_alloc);
                                     let _ = write!(s, "open `{}`: {e:?}", function.path);
                                     (false, s)
@@ -4698,7 +4700,8 @@ mod kept_body_tests {
                         }
                     };
                     let function = crate::seam::FrontEnd::function(program, i);
-                    let kept = match blaze_body::kept::open(&bytes, alloc) {
+                    let aligned_bytes = blaze_body::kept::AlignedIn::copy_from(&bytes, alloc);
+                    let kept = match blaze_body::kept::open(&aligned_bytes, alloc) {
                         Ok(k) => k,
                         Err(e) => {
                             let _ = writeln!(report, "  OPEN_ERR {}::{}: {:?}", rung.name, function.path, e);

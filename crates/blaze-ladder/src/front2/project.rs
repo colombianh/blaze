@@ -2350,7 +2350,8 @@ pub(super) fn persist_body<'n, 'a, S: NamesSource<'n>, F: blaze_body_lower::Fact
     let kept = super::tables::task::keep_checked(view, done, &keep, alloc).ok();
     let body_ir = (|| -> Option<AVec<'a, u8>> {
         let kept_bytes = kept.as_ref()?;
-        let record = blaze_body::kept::open(kept_bytes.as_slice(), alloc).ok()?;
+        let aligned_bytes = blaze_body::kept::AlignedIn::copy_from(kept_bytes.as_slice(), alloc);
+        let record = blaze_body::kept::open(&aligned_bytes, alloc).ok()?;
         let verified = record.verified();
         let tys = record.tys();
         let proj = blaze_body_flow::project(verified, alloc).ok()?;
