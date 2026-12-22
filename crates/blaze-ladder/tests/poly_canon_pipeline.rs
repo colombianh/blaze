@@ -274,6 +274,11 @@ pub trait Drop {
 #[lang = "drop_in_place"]
 unsafe fn drop_in_place<T: ?Sized>(_to_drop: *mut T) {}
 
+#[lang = "panic_cannot_unwind"]
+fn panic_cannot_unwind() -> ! {
+    loop {}
+}
+
 struct A(u64, u64);
 struct B(u64, u64);
 struct Big([u64; 8]);
@@ -634,6 +639,11 @@ pub trait Drop {
 #[lang = "drop_in_place"]
 unsafe fn drop_in_place<T: ?Sized>(_to_drop: *mut T) {}
 
+#[lang = "panic_cannot_unwind"]
+fn panic_cannot_unwind() -> ! {
+    loop {}
+}
+
 struct P16A(u64, u64);
 struct P16B(u64, u64);
 struct P16C(u64, u64);
@@ -742,6 +752,11 @@ pub trait Drop {
 
 #[lang = "drop_in_place"]
 unsafe fn drop_in_place<T: ?Sized>(_to_drop: *mut T) {}
+
+#[lang = "panic_cannot_unwind"]
+fn panic_cannot_unwind() -> ! {
+    loop {}
+}
 
 pub trait Alloc {
     fn tag(&self) -> u64;
@@ -950,6 +965,11 @@ pub trait Drop {
 
 #[lang = "drop_in_place"]
 unsafe fn drop_in_place<T: ?Sized>(_to_drop: *mut T) {}
+
+#[lang = "panic_cannot_unwind"]
+fn panic_cannot_unwind() -> ! {
+    loop {}
+}
 
 #[rustc_intrinsic]
 pub const fn type_name<T: ?Sized>() -> &'static str;
@@ -1391,4 +1411,112 @@ pub fn main() -> usize {
         }
     }
     assert!(checked >= 1, "outer<T> BuiltLir must call at least one Rust callee symbol");
+}
+
+/// A canonicalized opaque-thin pointee body with a pointer cast over a generic type, a
+/// `Chunks`-shaped slice wrapper, and a body with a maybe-initialized `Drop` local and no
+/// `bool` type in its checked table all build through the record walk.
+#[test]
+fn canonical_opaque_thin_pointer_casts_and_drop_flags_build() {
+    const SRC: &str = r#"#![feature(no_core, lang_items)]
+#![no_core]
+#![no_main]
+
+#[lang = "sized"]
+trait Sized {}
+
+#[lang = "copy"]
+trait Copy {}
+
+#[lang = "drop"]
+pub trait Drop {
+    fn drop(&mut self);
+}
+
+#[lang = "drop_in_place"]
+unsafe fn drop_in_place<T: ?Sized>(_to_drop: *mut T) {}
+
+#[lang = "panic_cannot_unwind"]
+fn panic_cannot_unwind() -> ! {
+    loop {}
+}
+
+struct Cell<T> {
+    value: T,
+}
+
+impl<T> Cell<T> {
+    fn get(&self) -> *mut T {
+        self as *const Cell<T> as *const T as *mut T
+    }
+}
+
+fn cell_get<T>(c: &Cell<T>) -> *mut T {
+    c.get()
+}
+
+struct Chunks<'a, T: 'a> {
+    v: &'a [T],
+    chunk_size: usize,
+}
+
+impl<'a, T: 'a> Chunks<'a, T> {
+    fn new(slice: &'a [T], size: usize) -> Self {
+        Self { v: slice, chunk_size: size }
+    }
+}
+
+fn chunks_len<T>(slice: &[T], n: usize) -> usize {
+    Chunks::new(slice, n).chunk_size
+}
+
+struct D(u32);
+impl Drop for D {
+    fn drop(&mut self) {
+        self.0 = 0;
+    }
+}
+
+enum E {
+    A,
+    B,
+}
+
+fn pick_drop(e: E, d: D) -> u32 {
+    match e {
+        E::A => {
+            let _x = d;
+            1u32
+        }
+        E::B => 2u32,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn main() -> u64 {
+    let c = Cell { value: 5u32 };
+    let p = cell_get(&c);
+    let arr = [1u32, 2u32, 3u32];
+    let n = chunks_len(&arr, 2);
+    let a = pick_drop(E::A, D(3));
+    let b = pick_drop(E::B, D(4));
+    (p as usize) as u64 + n as u64 + (a + b) as u64
+}
+"#;
+
+    let f = fixture(SRC);
+    let ids = ids_of(&f);
+    let mut store = MemoryStore::new_in(alloc());
+    let summary = run_walk(&f, &ids, &mut store);
+    let get_insts = instances_of(&summary, fn_named(&f, "cell_get"));
+    assert!(
+        get_insts.iter().any(|a| a.as_deref().is_some_and(|s| s.contains("OpaqueThin"))),
+        "cell_get should canonicalize its T to poly::OpaqueThin, got: {get_insts:?}"
+    );
+    let chunks_insts = instances_of(&summary, fn_named(&f, "chunks_len"));
+    assert!(
+        chunks_insts.iter().any(|a| a.as_deref().is_some_and(|s| s.contains("OpaqueThin"))),
+        "chunks_len should canonicalize its T to poly::OpaqueThin, got: {chunks_insts:?}"
+    );
+    assert!(summary.poly_stats.canonicalized_calls > 0, "poly canon must have run: {:?}", summary.poly_stats);
 }

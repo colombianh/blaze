@@ -18,6 +18,10 @@ use blaze_typeck as tc;
 pub enum FnLang {
     /// `#[lang = "panic_bounds_check"]`: what an index past an array's end calls.
     PanicBoundsCheck,
+    /// `#[lang = "panic_nounwind"]`: what a failed validity assertion calls
+    /// (`assert_inhabited`, `assert_zero_valid`, `assert_mem_uninitialized_valid`;
+    /// blaze-build intrinsics/validity.rs).
+    PanicNounwind,
     /// `#[lang = "drop_in_place"]`: what a drop calls; its instances are built as drop glue.
     DropInPlace,
     /// `#[lang = "panic_const_*"]`: what a failed arithmetic check calls (blaze-build

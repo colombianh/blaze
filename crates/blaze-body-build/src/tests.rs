@@ -401,6 +401,7 @@ struct RichWorld<'a> {
     callee_abi: Abi,
     overflow: OverflowChecks,
     intrinsic_item: Option<(ItemKey, blaze_build::Intrinsic)>,
+    panic: Panic,
     union_key: Option<ItemKey>,
     union_types: Option<PortableTys<'static>>,
     union_fields: &'a [blaze_typeck::Field],
@@ -416,6 +417,7 @@ impl<'a> RichWorld<'a> {
             callee_abi: Abi::Rust,
             overflow: OverflowChecks::On,
             intrinsic_item: None,
+            panic: Panic::Abort,
             union_key: None,
             union_types: None,
             union_fields: &[],
@@ -464,7 +466,7 @@ impl Adts for RichWorld<'_> {
         self
     }
     fn panic(&self) -> Panic {
-        Panic::Abort
+        self.panic
     }
     fn overflow_checks(&self) -> OverflowChecks {
         self.overflow
@@ -1050,6 +1052,59 @@ bb1:
     assert!(b.refs.is_empty(), "intrinsic lowered inline, no function ref");
     let out = run_in(b.func.view(), &[Val::Int(0xF0F0)], 1000, heap()).unwrap();
     assert_eq!(returned(out), [Val::Int(8)]);
+}
+
+/// Diverging table intrinsics (`unreachable`, `abort_immediate`) write their own terminator
+/// (`unreachable` / `trap`); the builder must not append a second terminator after it.
+#[test]
+fn diverging_table_intrinsics_emit_one_terminator() {
+    for (which, needle) in [
+        (blaze_build::intrinsics::Which::Unreachable, "unreachable"),
+        (blaze_build::intrinsics::Which::AbortImmediate, "trap"),
+    ] {
+        let mut w = RichWorld::base();
+        w.intrinsic_item = Some((CALLEE, blaze_build::Intrinsic::Table(which)));
+        let text = "\
+local _0: t0 return
+bb0:
+  call intrinsic k7<0,0>() unwind continue
+";
+        let body = blaze_body::text::parse(text, heap()).unwrap();
+        let verified = blaze_body::verify(&body).unwrap();
+        let mut ground = PortableTys::new_in(heap());
+        let mut subst = Subst { args: &[], ground: &mut ground, scratch: heap() };
+        let b = build(verified, from_table().view(), ITEM, &mut subst, &w, heap())
+            .unwrap_or_else(|e| panic!("{which:?}: {e}"));
+        let lir = printed(&b);
+        assert!(lir.contains(needle), "{which:?} must emit `{needle}`:\n{lir}");
+    }
+}
+
+/// Under `panic = unwind`, `catch_unwind` builds an `invoke_indirect` of `try_fn` with a
+/// `Catch` landing block calling `catch_fn`, joining with the `true`/`false` result.
+#[test]
+fn catch_unwind_unwind_builds_invoke_and_catch_pad() {
+    let mut w = RichWorld::base();
+    w.panic = Panic::Unwind;
+    w.intrinsic_item = Some((CALLEE, blaze_build::Intrinsic::Table(blaze_build::intrinsics::Which::CatchUnwind)));
+    let text = "\
+local _0: t1 return
+local _1: t3 arg 0
+local _2: t3 arg 1
+local _3: t3 arg 2
+bb0:
+  call intrinsic k7<0,0>(copy _1, copy _2, copy _3) -> _0 then bb1 unwind continue
+bb1:
+  return
+";
+    let body = blaze_body::text::parse(text, heap()).unwrap();
+    let verified = blaze_body::verify(&body).unwrap();
+    let mut ground = PortableTys::new_in(heap());
+    let mut subst = Subst { args: &[], ground: &mut ground, scratch: heap() };
+    let b = build(verified, from_table().view(), ITEM, &mut subst, &w, heap()).expect("catch_unwind under unwind builds");
+    let lir = printed(&b);
+    assert!(lir.contains("invoke"), "catch_unwind must invoke try_fn for unwinding:\n{lir}");
+    assert!(lir.contains("catch"), "catch_unwind must have a catch landing block:\n{lir}");
 }
 
 /// `CastKind::Unsize` to `&dyn Trait` emits a `Vtable` reference into `Built::vtables`, and

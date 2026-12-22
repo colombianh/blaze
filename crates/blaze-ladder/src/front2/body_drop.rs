@@ -85,7 +85,9 @@ impl<'a, P: crate::seam::FrontEnd> FlowDropFacts<'a, P> {
             }
             None
         };
-        let bool_ty = find_node(blaze_typeck::PNode::Bool).unwrap_or(blaze_typeck::PTy(0));
+        // A body with no `bool` type in its checked record still needs one for drop flags:
+        // `PTy(NONE)` tells drop elaboration to intern `bool` into the output overlay.
+        let bool_ty = find_node(blaze_typeck::PNode::Bool).unwrap_or(blaze_typeck::PTy(blaze_body::body::NONE));
         let mut plans = AVec::new_in(alloc);
 
         // Helper: find child flow place of `parent` with projection `want_proj`.

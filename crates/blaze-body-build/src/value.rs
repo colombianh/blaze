@@ -592,6 +592,56 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
         Ok((ptr, 0))
     }
 
+    /// The address and metadata of a place that is one dereference of a local pointer or
+    /// reference, resolved without laying out the pointee (a `?Sized` or canonicalized opaque
+    /// pointee has no layout). Returns `Ok(None)` for any other place shape.
+    fn single_deref_addr(&mut self, place: Place) -> Result<Option<(Value, Option<Value>)>, BuildError> {
+        let row = self.v.place(place);
+        if row.depth != 1 || !matches!(row.proj, Some(Proj::Deref)) {
+            return Ok(None);
+        }
+        let Some(parent) = row.parent else { return Ok(None) };
+        if self.v.place(parent).depth != 0 {
+            return Ok(None);
+        }
+        let i = self.ix(self.v.place(parent).local)?;
+        let g = *self.tys.get(i).ok_or(self.malformed("a local past the frame"))?;
+        let (is_ref, pointee) = match self.node(g)? {
+            PNode::Ref(_, t) | PNode::OutRef(t) => (true, t),
+            PNode::Ptr(_, t) => (false, t),
+            _ => return Ok(None),
+        };
+        let (at, _) = self.resolve(parent)?;
+        let from_val = matches!(at, At::Val(_));
+        let x = match at {
+            At::Val(x) => x,
+            At::Mem { ptr, off, lay, .. } => self.load_at(ptr, off, lay)?,
+        };
+        let (p, meta) = match x {
+            V::One(p) => (p, None),
+            V::Two(p, m) => (p, Some(m)),
+            V::None | V::Mem { .. } => return Err(self.malformed("a dereference of a value that is not a pointer")),
+        };
+        if is_ref {
+            if from_val {
+                self.assume_ptr_nonnull(p);
+            }
+            if let Some(m) = meta {
+                match self.node(pointee)? {
+                    PNode::Slice(elem) => {
+                        if let Ok(elem_lay) = self.layout(elem) {
+                            let elem_size = self.layouts.get(elem_lay).size;
+                            self.assume_slice_max_len(m, elem_size);
+                        }
+                    }
+                    PNode::Str => self.assume_slice_max_len(m, 1),
+                    _ => {}
+                }
+            }
+        }
+        Ok(Some((p, meta)))
+    }
+
     /// Where place `p` is, and its ground type: its local, then each projection in turn.
     pub(crate) fn resolve(&mut self, p: Place) -> Result<(At, PTy), BuildError> {
         let (at, g, _, _) = self.resolve_inner(p)?;
@@ -1235,16 +1285,20 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
         let dlay = self.dest_layout(dest)?;
         let x = match value {
             BodyValue::Use(o) => self.operand(o)?.0,
-            BodyValue::Borrow { place, .. } | BodyValue::RawAddr { place, .. } => match self.resolve(place)?.0 {
-                At::Mem { ptr, off, meta, .. } => {
-                    let p = self.addr(ptr, off);
-                    match meta {
-                        Some(m) if self.layouts.get(dlay).pair.is_some() => V::Two(p, m),
-                        _ => V::One(p),
-                    }
+            BodyValue::Borrow { place, .. } | BodyValue::RawAddr { place, .. } => {
+                let (ptr, off, meta) = match self.single_deref_addr(place)? {
+                    Some((p, m)) => (p, 0, m),
+                    None => match self.resolve(place)?.0 {
+                        At::Mem { ptr, off, meta, .. } => (ptr, off, meta),
+                        At::Val(_) => return Err(self.malformed("a borrow of a value local (the frame holds it in memory)")),
+                    },
+                };
+                let p = self.addr(ptr, off);
+                match meta {
+                    Some(m) if self.layouts.get(dlay).pair.is_some() => V::Two(p, m),
+                    _ => V::One(p),
                 }
-                At::Val(_) => return Err(self.malformed("a borrow of a value local (the frame holds it in memory)")),
-            },
+            }
             BodyValue::Binary { op, lhs, rhs } => V::One(self.binary(op, lhs, rhs)?),
             BodyValue::CheckedBinary { op, lhs, rhs } => {
                 let (res, overflowed, rlay) = self.checked(op, lhs, rhs)?;

@@ -49,8 +49,9 @@ pub(crate) fn resolve_fact<T>(
 /// the one list both front ends answer from, so each tables the same set. A front end that
 /// tables only what it walks starts its walk at each one the program's world declares.
 impl FnLang {
-    pub const ALL: [FnLang; 14] = [
+    pub const ALL: [FnLang; 15] = [
         FnLang::PanicBoundsCheck,
+        FnLang::PanicNounwind,
         FnLang::DropInPlace,
         FnLang::EhPersonality,
         FnLang::PanicCannotUnwind,
@@ -70,6 +71,7 @@ impl FnLang {
     pub const fn lang(self) -> &'static str {
         match self {
             FnLang::PanicBoundsCheck => "panic_bounds_check",
+            FnLang::PanicNounwind => "panic_nounwind",
             FnLang::DropInPlace => "drop_in_place",
             FnLang::EhPersonality => "eh_personality",
             FnLang::PanicCannotUnwind => "panic_cannot_unwind",
@@ -91,6 +93,7 @@ impl FnLang {
     pub const fn declared_as(self) -> &'static [&'static str] {
         match self {
             FnLang::PanicBoundsCheck => &["panic_bounds_check"],
+            FnLang::PanicNounwind => &["panic_nounwind"],
             FnLang::DropInPlace => &["drop_glue", "drop_in_place"],
             FnLang::EhPersonality => &["eh_personality"],
             FnLang::PanicCannotUnwind => &["panic_cannot_unwind"],

@@ -2872,9 +2872,14 @@ pub(crate) fn map_body_build_error(owner: tc::ItemKey, err: blaze_body_build::Bu
         blaze_body_build::BuildError::Intrinsic { error: blaze_build::intrinsics::IntrinsicError::Layout(error), .. } => {
             map_layout_error(error)
         }
-        blaze_body_build::BuildError::Intrinsic { .. } => {
-            blaze_build::BuildError::Malformed { what: "intrinsic refused in DropWith body build" }
-        }
+        blaze_body_build::BuildError::Intrinsic {
+            error: blaze_build::intrinsics::IntrinsicError::Shape { which, why },
+            ..
+        } => blaze_build::BuildError::Intrinsic { expr: tc::ExprId(0), which, why, unsupported: false },
+        blaze_body_build::BuildError::Intrinsic {
+            error: blaze_build::intrinsics::IntrinsicError::Unsupported { which, why },
+            ..
+        } => blaze_build::BuildError::Intrinsic { expr: tc::ExprId(0), which, why, unsupported: true },
     }
 }
 

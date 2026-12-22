@@ -2387,7 +2387,9 @@ pub(super) fn persist_body<'n, 'a, S: NamesSource<'n>, F: blaze_body_lower::Fact
                 }
             }
         }
-        let bool_ty = found_bool.unwrap_or(blaze_typeck::PTy(0));
+        // A body with no `bool` type in its checked record still needs one for drop flags:
+        // `PTy(NONE)` tells drop elaboration to intern `bool` into the output overlay.
+        let bool_ty = found_bool.unwrap_or(blaze_typeck::PTy(blaze_body::body::NONE));
         let manually_drop = r.index.lang("manually_drop").map(checker_of);
         let owned_box = r.index.lang("owned_box").map(checker_of);
         let needs_drop = |ty: blaze_typeck::PTy| -> blaze_body_drops::NeedsDrop {

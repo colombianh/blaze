@@ -2,13 +2,15 @@
 //! instance's reference, or through a fn pointer), asserts, drops, resume and unreachable
 //! (lib.rs, "Unwinding").
 
-use blaze_own::Vec;
+use blaze_own::{String, Vec};
 use core::alloc::Allocator;
 
 use blaze_body::{AssertKind, BinOp, Block as BodyBlock, Callee, CalleeId, Operand, Ops, Place, StmtKind, Unwind};
 use blaze_build::intrinsics::target::{Target as IntrinsicTarget, float::FloatCall};
+use blaze_build::intrinsics::validity::{Check, permits};
 use blaze_build::intrinsics::{Arg, Call, GenericArg, IntrinsicCx, IntrinsicError, Out, Site, Which, lir};
 use blaze_build::layout::{LayoutCx, LayoutId, Prim};
+use blaze_build::type_name::type_name_text;
 use blaze_build::vtable::{self, HEADER_WORDS};
 use blaze_build::{Abi, BecomeRefusal, CallerSite, Instance, Intrinsic, OverflowChecks, Panic, PanicConst, abi};
 use blaze_lir::builder::{MemAttrs, Param, Variadic};
@@ -619,7 +621,9 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
         .map_err(|error| BuildError::Intrinsic { stmt, error })?;
         match out {
             Out::Diverges => {
-                self.b.unreachable();
+                // The intrinsic builder wrote this diverging path's terminator itself
+                // (`unreachable` for `unreachable`, the abort trap for `abort_immediate`).
+                // Emitting a second terminator here lands after the block's terminator.
                 return Ok(false);
             }
             Out::None => {}
@@ -791,6 +795,267 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
         }
     }
 
+    /// The result pass and where its value goes, pushing a hidden result pointer first when
+    /// the result crosses by reference (`Pass::Ref` or C `sret`).
+    fn result_plan(&mut self, dest: Option<Place>, call_abi: Abi, values: &mut Vec<Value, A>) -> Result<(Pass, ResultTo), BuildError> {
+        let (rpass, result) = match dest {
+            None => (Pass::Ignore, ResultTo::Nothing),
+            Some(dest) => {
+                let lay = self.dest_layout(dest)?;
+                let g = self.place_ty(dest)?;
+                let rpass = self.pass_of_abi(g, call_abi)?;
+                let result = match rpass {
+                    Pass::Ignore => ResultTo::Nothing,
+                    Pass::Scalar { .. } => ResultTo::Value { dest, lay },
+                    Pass::Wide { .. } => ResultTo::Wide { dest, lay },
+                    Pass::Ref | Pass::Memory { .. } => {
+                        let (ptr, temp) = match self.dest_memory(dest)? {
+                            Some(ptr) => (ptr, None),
+                            None => {
+                                let slot = self.new_slot(lay, SlotKind::Temp)?;
+                                let ptr = self.b.slot_addr(slot);
+                                (ptr, Some(ptr))
+                            }
+                        };
+                        values.push(ptr);
+                        ResultTo::Memory { dest, lay, temp }
+                    }
+                    Pass::Words { size } => ResultTo::Words { dest, lay, size },
+                    Pass::Hfa { ty, count } => ResultTo::Hfa { dest, lay, ty, count },
+                };
+                (rpass, result)
+            }
+        };
+        Ok((rpass, result))
+    }
+
+    /// Calls a Rust-ABI fn item at `instance` with already evaluated arguments `args` (value,
+    /// ground type), writing the result to `dest` and continuing at `target`.
+    fn call_instance_values(
+        &mut self,
+        instance: Instance,
+        args: &[(V, PTy)],
+        dest: Option<Place>,
+        target: Option<BodyBlock>,
+        unwind: Unwind,
+    ) -> Result<(), BuildError> {
+        let item = instance.item;
+        let call_abi = (match crate::fact_or_error(self.adts.abi(item)) { Ok(o) => o, Err(e) => return Err(e) }).ok_or(BuildError::NoAbi { item })?;
+        if call_abi != Abi::Rust {
+            return Err(self.unsupported("a synthesized call not of the Rust ABI"));
+        }
+        if (match crate::fact_or_error(self.adts.c_variadic(item)) { Ok(o) => o, Err(e) => return Err(e) }).is_some() {
+            return Err(self.unsupported("a synthesized C-variadic call"));
+        }
+        let may_unwind = (match crate::fact_or_error(self.adts.nounwind(item)) { Ok(o) => o, Err(e) => return Err(e) }) != Some(true);
+        let tracked_loc = self.caller_arg(instance, "the callee")?;
+        let mut passes: Vec<Pass, A> = Vec::with_capacity_in(args.len() + usize::from(tracked_loc.is_some()), self.alloc);
+        let mut values: Vec<Value, A> = Vec::with_capacity_in(args.len() + 1 + usize::from(tracked_loc.is_some()), self.alloc);
+        let (rpass, result) = self.result_plan(dest, call_abi, &mut values)?;
+        for &(x, g) in args.iter() {
+            let lay = self.layout(g)?;
+            let pass = self.pass_of_abi(g, call_abi)?;
+            self.pass_arg(x, lay, pass, false, &mut values)?;
+            passes.push(pass);
+        }
+        if let Some(loc) = tracked_loc {
+            values.push(loc);
+            passes.push(Pass::Scalar { ty: Ty::PTR, ext: Ext::None, agg: false });
+        }
+        let (params, rets) = abi::sig_of_in(&passes, rpass, self.alloc);
+        let sig = self.b.sig(Conv::C, Variadic::No, &params, &rets);
+        let landing = self.landing(unwind, may_unwind);
+        let reference = self.func_ref(instance);
+        self.emit(Target::Direct(reference), sig, &values, landing, result, target)
+    }
+
+    /// `const_eval_select::<ARG, F, G, RET>(arg, const_fn, rt_fn)` at run time: a call of
+    /// `G`'s fn item with the fields of `arg`, in order, matching `blaze-build`'s old walk.
+    fn const_eval_select_call(
+        &mut self,
+        fn_args: List,
+        args: Ops,
+        dest: Option<Place>,
+        target: Option<BodyBlock>,
+        unwind: Unwind,
+    ) -> Result<(), BuildError> {
+        let ops: Vec<Operand, A> = {
+            let mut out = Vec::with_capacity_in(args.len() as usize, self.alloc);
+            out.extend(self.v.ops(args));
+            out
+        };
+        if ops.len() != 3 {
+            return Err(self.malformed("a `const_eval_select` call not of three arguments"));
+        }
+        let raw = self.body_ty_list(fn_args, "a `const_eval_select` call's generic arguments past the body's tables")?;
+        let mut gs: Vec<PTy, A> = Vec::with_capacity_in(raw.len(), self.alloc);
+        for &t in raw.iter() {
+            gs.push(self.ground(t)?);
+        }
+        let &[g_arg, _g_const, g_rt, _g_ret] = gs.as_slice() else {
+            return Err(self.malformed("a `const_eval_select` call not of four generic arguments"));
+        };
+        let PNode::FnDef(item, rt_args) = self.node(g_rt)? else {
+            return Err(self.unsupported("`const_eval_select` of a run-time fn that is not a fn item"));
+        };
+        let tuple_v = {
+            let (x, _) = self.operand(ops[0])?;
+            x
+        };
+        let _ = self.operand(ops[1])?;
+        let _ = self.operand(ops[2])?;
+        let PNode::Tuple(fl) = self.node(g_arg)? else {
+            return Err(self.malformed("`const_eval_select`'s argument is not a tuple"));
+        };
+        let field_tys: Vec<PTy, A> = {
+            let mut out = Vec::with_capacity_in(usize::try_from(fl.len).unwrap_or(0), self.alloc);
+            let slice = self.subst.ground.view().list(fl).map_err(|_| self.malformed("a tuple's fields past the ground table"))?;
+            out.extend_from_slice(slice);
+            out
+        };
+        let tlay = self.layout(g_arg)?;
+        let tl = *self.layouts.get(tlay);
+        let (ptr_off, off) = if tl.is_zst() {
+            (None, 0)
+        } else {
+            let (ptr, off) = self.in_memory(tuple_v, tlay)?;
+            (Some(ptr), off)
+        };
+        let mut call_args: Vec<(V, PTy), A> = Vec::with_capacity_in(field_tys.len(), self.alloc);
+        for (i, &fty) in field_tys.iter().enumerate() {
+            let flay = self.layout(fty)?;
+            let fv = if tl.is_zst() {
+                V::None
+            } else {
+                let idx = u32::try_from(i).map_err(|_| self.malformed("a tuple field index past u32"))?;
+                let foff = self.layouts.field_offset(tlay, idx)
+                    .and_then(|o| i32::try_from(o).ok())
+                    .ok_or(self.malformed("a `const_eval_select` tuple field past its layout"))?;
+                let ptr = ptr_off.ok_or(self.malformed("a `const_eval_select` tuple without its address"))?;
+                self.load_at(ptr, off + foff, flay)?
+            };
+            call_args.push((fv, fty));
+        }
+        let instance = Instance { item, args: rt_args };
+        self.call_instance_values(instance, &call_args, dest, target, unwind)
+    }
+
+    /// `catch_unwind(try_fn, data, catch_fn)`: invoke `try_fn(data)` with a catch landing that
+    /// calls `catch_fn(data, exception)`, yielding `true` if it unwound. Under `panic = abort`
+    /// nothing unwinds: `try_fn(data)`, then `false`.
+    fn catch_unwind_call(&mut self, args: Ops, dest: Option<Place>, target: Option<BodyBlock>) -> Result<(), BuildError> {
+        let ops: Vec<Operand, A> = {
+            let mut out = Vec::with_capacity_in(args.len() as usize, self.alloc);
+            out.extend(self.v.ops(args));
+            out
+        };
+        if ops.len() != 3 {
+            return Err(self.malformed("a `catch_unwind` call not of three arguments"));
+        }
+        let mut vals = [V::None; 3];
+        for (i, &o) in ops.iter().enumerate() {
+            vals[i] = self.operand(o)?.0;
+        }
+        let try_fn = self.scalar(vals[0])?;
+        let data = self.scalar(vals[1])?;
+        let catch_fn = self.scalar(vals[2])?;
+        let one = self.b.sig(Conv::C, Variadic::No, &[Param::of(Ty::PTR)], &[]);
+        let two = self.b.sig(Conv::C, Variadic::No, &[Param::of(Ty::PTR), Param::of(Ty::PTR)], &[]);
+        let caught = if self.panic == Panic::Abort {
+            let _ = self.b.call_indirect(Flags::NONE, try_fn, one, &[data]);
+            self.b.iconst(Ty::I8, 0)
+        } else {
+            if self.co.is_some() {
+                return Err(self.unsupported("`catch_unwind` inside an `async` body: the coroutine pass does not carry landing blocks"));
+            }
+            let normal = self.b.create_block(BlockKind::Normal);
+            let pad = self.b.create_block(BlockKind::Catch);
+            let join = self.b.create_block(BlockKind::Normal);
+            let _ = self.b.invoke_indirect(Flags::NONE, try_fn, one, &[data], normal, pad);
+            self.b.begin(normal);
+            let no = self.b.iconst(Ty::I8, 0);
+            self.b.jump((join, &[no]));
+            self.b.begin(pad);
+            let exception = self.b.param(Ty::PTR);
+            let _ = self.b.call_indirect(Flags::NONE, catch_fn, two, &[data, exception]);
+            let yes = self.b.iconst(Ty::I8, 1);
+            self.b.jump((join, &[yes]));
+            self.b.begin(join);
+            self.b.param(Ty::I8)
+        };
+        if let Some(dest) = dest {
+            let dlay = self.dest_layout(dest)?;
+            self.write(dest, V::One(caught), dlay)?;
+        }
+        match target {
+            Some(to) => self.goto(to),
+            None => {
+                self.b.unreachable();
+                Ok(())
+            }
+        }
+    }
+
+    /// `assert_inhabited` / `assert_zero_valid` / `assert_mem_uninitialized_valid`: decided at
+    /// this instance by `T`'s layout; nothing when `T` passes, else a call of `panic_nounwind`
+    /// with the library's message around `T`'s name, then unreachable.
+    fn validity_check_call(
+        &mut self,
+        which: Which,
+        check: Check,
+        fn_args: List,
+        args: Ops,
+        _dest: Option<Place>,
+        target: Option<BodyBlock>,
+    ) -> Result<(), BuildError> {
+        let stmt = self.row()?;
+        let raw = self.body_ty_list(fn_args, "a validity intrinsic's generic arguments past the body's tables")?;
+        if raw.len() != 1 || args.len() != 0 {
+            return Err(BuildError::Intrinsic {
+                stmt,
+                error: IntrinsicError::Shape { which, why: "not one type argument and no arguments" },
+            });
+        }
+        let t = self.ground(raw[0])?;
+        let adts = self.adts;
+        let permitted = {
+            let mut lcx = LayoutCx { ground: &mut *self.subst.ground, facts: adts.facts(), scratch: self.subst.scratch };
+            permits(check, t, &mut self.layouts, &mut lcx)
+        }
+        .map_err(|error| BuildError::Intrinsic { stmt, error: IntrinsicError::Layout(error) })?;
+        if !permitted {
+            let names = (match crate::fact_or_error(self.adts.type_names()) { Ok(o) => o, Err(e) => return Err(e) })
+                .ok_or(BuildError::Intrinsic {
+                    stmt,
+                    error: IntrinsicError::Unsupported {
+                        which,
+                        why: "the name of its type: the front end names no items (`Adts::type_names`)",
+                    },
+                })?;
+            let name = type_name_text(self.subst.ground.view(), t, names, self.alloc)
+                .map_err(|error| BuildError::Intrinsic { stmt, error: IntrinsicError::Unsupported { which, why: error.what() } })?;
+            let (before, after) = check.message();
+            let mut text = String::new_in(self.alloc);
+            text.push_str(before);
+            text.push_str(name.as_str());
+            text.push_str(after);
+            let str_ty = self.subst.ground.intern(PNode::Str).map_err(|_| self.malformed("the ground table is full"))?;
+            let ref_str = self.subst.ground.intern(PNode::Ref(Mutbl::Not, str_ty)).map_err(|_| self.malformed("the ground table is full"))?;
+            let data = self.b.data(text.as_bytes(), 0, &[]);
+            let p = self.b.data_addr(data);
+            let len = self.b.iconst(Ty::I64, text.len() as u128);
+            let (instance, _) = self.lang_instance("panic_nounwind", &[])?;
+            return self.call_instance_values(instance, &[(V::Two(p, len), ref_str)], None, None, Unwind::Continue);
+        }
+        match target {
+            Some(to) => self.goto(to),
+            None => {
+                self.b.unreachable();
+                Ok(())
+            }
+        }
+    }
+
     fn call(&mut self, callee: CalleeId, args: Ops, dest: Option<Place>, target: Option<BodyBlock>, unwind: Unwind) -> Result<(), BuildError> {
         let ops: Vec<Operand, A> = {
             let mut out = Vec::with_capacity_in(args.len() as usize, self.alloc);
@@ -809,6 +1074,15 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
                         return self.float_intrinsic(fc, args, dest, target);
                     }
                     Some(Intrinsic::Table(which)) => {
+                        if which == Which::ConstEvalSelect {
+                            return self.const_eval_select_call(fn_args, args, dest, target, unwind);
+                        }
+                        if which == Which::CatchUnwind {
+                            return self.catch_unwind_call(args, dest, target);
+                        }
+                        if let Some(check) = Check::of(which) {
+                            return self.validity_check_call(which, check, fn_args, args, dest, target);
+                        }
                         return self.table_intrinsic(which, fn_args, args, dest, target);
                     }
                     Some(Intrinsic::Target(_)) => {
@@ -866,6 +1140,15 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
                     return self.float_intrinsic(fc, args, dest, target);
                 }
                 Some(Intrinsic::Table(which)) => {
+                    if which == Which::ConstEvalSelect {
+                        return self.const_eval_select_call(fn_args, args, dest, target, unwind);
+                    }
+                    if which == Which::CatchUnwind {
+                        return self.catch_unwind_call(args, dest, target);
+                    }
+                    if let Some(check) = Check::of(which) {
+                        return self.validity_check_call(which, check, fn_args, args, dest, target);
+                    }
                     return self.table_intrinsic(which, fn_args, args, dest, target);
                 }
                 _ => return Err(self.unsupported("an intrinsic call")),
@@ -873,36 +1156,7 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
         };
         let mut passes: Vec<Pass, A> = Vec::with_capacity_in(ops.len(), self.alloc);
         let mut values: Vec<Value, A> = Vec::with_capacity_in(ops.len() + 1, self.alloc);
-        // The result: through a hidden first pointer (`Pass::Ref` or C `sret`), as 1-2 `i64`
-        // words (`Pass::Words`), or as the call's value.
-        let (rpass, result) = match dest {
-            None => (Pass::Ignore, ResultTo::Nothing),
-            Some(dest) => {
-                let lay = self.dest_layout(dest)?;
-                let g = self.place_ty(dest)?;
-                let rpass = self.pass_of_abi(g, call_abi)?;
-                let result = match rpass {
-                    Pass::Ignore => ResultTo::Nothing,
-                    Pass::Scalar { .. } => ResultTo::Value { dest, lay },
-                    Pass::Wide { .. } => ResultTo::Wide { dest, lay },
-                    Pass::Ref | Pass::Memory { .. } => {
-                        let (ptr, temp) = match self.dest_memory(dest)? {
-                            Some(ptr) => (ptr, None),
-                            None => {
-                                let slot = self.new_slot(lay, SlotKind::Temp)?;
-                                let ptr = self.b.slot_addr(slot);
-                                (ptr, Some(ptr))
-                            }
-                        };
-                        values.push(ptr);
-                        ResultTo::Memory { dest, lay, temp }
-                    }
-                    Pass::Words { size } => ResultTo::Words { dest, lay, size },
-                    Pass::Hfa { ty, count } => ResultTo::Hfa { dest, lay, ty, count },
-                };
-                (rpass, result)
-            }
-        };
+        let (rpass, result) = self.result_plan(dest, call_abi, &mut values)?;
         let mut final_target = to;
         let regular_ops = if call_abi == Abi::RustCall && !ops.is_empty() { ops.len() - 1 } else { ops.len() };
         for (idx, &o) in ops.iter().take(regular_ops).enumerate() {
