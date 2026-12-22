@@ -764,7 +764,6 @@ struct TypedPut<'a> {
 /// `BodyFacts::body_ir` via `engine_body_facts::write_with_body_ir`.
 struct BodyIrPut<'a> {
     check: Name,
-    owner: Key,
     key: blaze_cas::Key,
     bytes: SVec<'a, u8>,
 }
@@ -7246,7 +7245,7 @@ impl<'f> BodiesStage<'f> {
             }
             body_ir_keys.clear();
             for one in run_out.body_ir.iter() {
-                let cas_key = crate::engine_body_record::put_body_ir(cx, store, one.check, one.owner, &one.bytes)
+                let cas_key = crate::engine_body_record::put_body_ir(cx, store, one.check, &one.bytes)
                     .map_err(|err| {
                         let what = crate::engine_head_notes::leak(heap.alloc(), format_args!("{err}"));
                         bstd::error::ignored(err, Ignore::SaidInRefusal);
@@ -12126,7 +12125,7 @@ fn run_stretch_with<'d, 's, 'a, 'b, 'f, 'r, 'm, R: ?Sized + CellDigests>(
                     }
                     let mut kept = SVec::with_capacity_in(bytes.len(), at_phase);
                     kept.extend_from_slice(bytes);
-                    run_out.body_ir.push(BodyIrPut { check, owner: one.task.key, key: cas_key, bytes: kept });
+                    run_out.body_ir.push(BodyIrPut { check, key: cas_key, bytes: kept });
                 }
             }
             if !result.mod_blooms.is_empty() {
@@ -14141,10 +14140,9 @@ mod worker_frame_caps_tests {
         };
         let bzir = blaze_body::unified::encode(&unified_in, alloc).expect("encode BZIR01");
         let body_name = Name::new(Kind::BodyCheck, ContentId([0x42; 32]));
-        let owner_key = Key(ContentId([0x43; 32]));
 
         // Persist BZIR01 via put_body_ir and link into Form 4 BodyFacts.
-        let cas_key = put_body_ir(&cx, &mut store, body_name, owner_key, bzir.as_slice()).expect("put_body_ir");
+        let cas_key = put_body_ir(&cx, &mut store, body_name, bzir.as_slice()).expect("put_body_ir");
         let opened = open_body_ir(body_name, cas_key, bzir.as_slice()).expect("open_body_ir");
         assert_eq!(opened.owner(), blaze_typeck::ItemKey(0x99));
 

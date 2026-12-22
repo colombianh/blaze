@@ -190,15 +190,19 @@ impl fmt::Display for BodyIrError {
 
 impl core::error::Error for BodyIrError {}
 
-/// Verifies `bytes` as a canonical `BZIR01` record, stores it under [`body_ir_key`], indexes the
-/// key beside `owner` (the body's run facts record) so GC roots preserve it, and returns its CAS
-/// key for [`crate::engine_body_facts::BodyFacts::body_ir`].
+/// Verifies `bytes` as a canonical `BZIR01` record, stores it under [`body_ir_key`], and returns
+/// its CAS key for [`crate::engine_body_facts::BodyFacts::body_ir`].
+///
+/// The record is rooted by [`crate::engine_bodies::BodiesStage::typed_record_keys`] (the answer's
+/// `kept_beside` keys), not filed as a single-key index beside a task key: a `BodyCheck` task
+/// with several bodies (a macro expansion, sliced across parts) has one task key but produces
+/// one BZIR01 record per body, so an index beside the shared task key would collide
+/// (`TwoValues`: two different 32-byte keys under one index key).
 #[allow(dead_code, reason = "wired by Pillar #1 Stage::Bodies single-lowering switch")]
 pub(crate) fn put_body_ir(
     cx: &Cx,
     store: &mut dyn Store<'_>,
     body: Name,
-    owner: Key,
     bytes: &[u8],
 ) -> Result<blaze_cas::Key, BodyIrError> {
     let cas_key = body_ir_key(bytes);
@@ -206,7 +210,6 @@ pub(crate) fn put_body_ir(
     let drive_key = Key(cas_key.0);
     let cx = cx.span("engine: a body's BZIR01 unified ir put");
     store.put(&cx, drive_key, bytes).map_err(|why| BodyIrError::Store { body, key: cas_key, why })?;
-    store.index_beside(&cx, owner, &[drive_key]).map_err(|why| BodyIrError::Store { body, key: cas_key, why })?;
     Ok(cas_key)
 }
 
