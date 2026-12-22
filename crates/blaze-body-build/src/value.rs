@@ -1146,7 +1146,12 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
         let row = self.v.place(dest);
         let value_local = row.depth == 0 && self.held.get(self.ix(row.local)?).is_some_and(|h| h.is_value());
         if value_local {
-            if variant.is_some_and(|v| v != 0) {
+            // A value local holds a layout with one variant (`Variants::Single`), which for
+            // an enum whose other variants are uninhabited may be any variant index (e.g.
+            // `Result<Infallible, E>`'s `Err` is 1), not only 0.
+            if let Some(v) = variant
+                && !matches!(self.layouts.get(lay).variants, Variants::Single { index } if index == v)
+            {
                 return Err(self.malformed("an enum variant built into a value local"));
             }
             // The fields, at their offsets, make the local's one or two values.
