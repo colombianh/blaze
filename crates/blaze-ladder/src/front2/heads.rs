@@ -3557,7 +3557,7 @@ pub(super) fn param_names<E: Extend<(Name, u32)>>(v: &View<'_>, base: u32, out: 
 
 /// A fn's written ABI: none is Rust's, a bare `extern` is C's; any other than "C", "C-unwind",
 /// "system", "system-unwind" and "Rust" is refused.
-fn abi_of(v: &View<'_>, whole: Range) -> Result<tc::Abi, Why> {
+pub(super) fn abi_of(v: &View<'_>, whole: Range) -> Result<tc::Abi, Why> {
     if v.head[head::ABI] == u32::MAX {
         return Ok(tc::Abi::Rust);
     }

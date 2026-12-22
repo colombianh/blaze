@@ -1754,6 +1754,9 @@ struct Symbols {
     intrinsic_declared: super::intrinsic_rule::Declared,
     /// `#[rustc_nounwind]`: the fn never unwinds whatever its ABI (program/head_abi.rs).
     nounwind: bool,
+    /// The ABI the fn's own signature text writes (heads.rs `abi_of`), for a fn with no
+    /// head yet: `None` when the lowering refused it.
+    abi: Option<tc::Abi>,
     /// `#[track_caller]`: the fn takes its caller's `Location` as a hidden last parameter
     /// (the Reference, "The `track_caller` attribute").
     track_caller: bool,
@@ -1916,7 +1919,8 @@ fn symbols_of<'n, S: super::source::NamesSource<'n>>(names: S, lib: LibKey, valu
     // `sig::HAS_BODY`), as the frozen fn head's qualifiers read by const_fn_fact.rs.
     let has_body = v.head[head::FLAGS] & blaze_lower::machine::sig::HAS_BODY != 0;
     let intrinsic_declared = super::intrinsic_rule::Declared { has_body, must_be_overridden: false };
-    let mut out = Symbols { export: None, link_name: None, intrinsic: false, intrinsic_declared, nounwind: false, track_caller: false, fn_attrs: blaze_lir::func::FnAttrs::default(), extern_weak: false };
+    let abi = super::heads::abi_of(&v, blaze_surface::Range::new(0, u32::try_from(text.len()).unwrap_or(u32::MAX))).ok();
+    let mut out = Symbols { export: None, link_name: None, intrinsic: false, intrinsic_declared, nounwind: false, abi, track_caller: false, fn_attrs: blaze_lir::func::FnAttrs::default(), extern_weak: false };
     for &n in v.rows(v.list(head::ATTRS)).map_err(|e| refuse(format!("{e:?}")))? {
         let a = v.attr(n).map_err(|e| refuse(format!("{e:?}")))?;
         // The cooked string, as the native image reads it (links.rs `symbol_of`): escapes

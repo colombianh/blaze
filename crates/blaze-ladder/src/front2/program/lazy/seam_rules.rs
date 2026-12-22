@@ -254,7 +254,11 @@ fn fn_sig_text<'n, S: NamesSource<'n>>(names: S, keys: &Keys, store: &Store<'n>,
 }
 
 /// Whether `key` is nounwind: from its tabled row when present, else from its head ABI and
-/// `#[rustc_nounwind]` signature attribute (matching `tabled.rs` and `fill.rs`).
+/// `#[rustc_nounwind]` signature attribute (matching `tabled.rs` and `fill.rs`). A fn whose
+/// head is not made yet is read from its signature text and its declared `extern` block (or
+/// own signature ABI), so the answer matches the row that making its head will file: an
+/// unmade head must not answer absent where the made row answers false/true (a read list
+/// would then be stale on the warm run, e.g. a call to `drop_in_place` before its root row).
 pub(in crate::front2::program) fn nounwind_from<'n, S: NamesSource<'n>>(
     tabled: Option<bool>,
     names: S,
@@ -268,13 +272,29 @@ pub(in crate::front2::program) fn nounwind_from<'n, S: NamesSource<'n>>(
     if store.ctors.contains_key(&key) {
         return Some(false);
     }
-    let own = crate::front2::program::head_abi::head_abi(names, store, key, Default::default).ok()?;
-    if own.nounwind {
-        return Some(true);
+    if store.fns.get(&key).is_some() {
+        let own = crate::front2::program::head_abi::head_abi(names, store, key, Default::default).ok()?;
+        if own.nounwind {
+            return Some(true);
+        }
+        let (lib, text) = fn_sig_text(names, keys, store, key)?;
+        let symbols = symbols_of(names, lib, crate::front2::links::values_key(names, store, lib), text, "", store.work_alloc()).ok()?;
+        return Some(symbols.nounwind);
     }
     let (lib, text) = fn_sig_text(names, keys, store, key)?;
     let symbols = symbols_of(names, lib, crate::front2::links::values_key(names, store, lib), text, "", store.work_alloc()).ok()?;
-    Some(symbols.nounwind)
+    let own = if store.locals.head(key).is_some() {
+        match crate::front2::panic_entry::local_abi(store, key) {
+            Some(block) => crate::front2::program::head_abi::of_block(block)?,
+            None => crate::front2::program::head_abi::of_head(symbols.abi?)?,
+        }
+    } else {
+        match names.extern_abi(lib)? {
+            Some(block) => crate::front2::program::head_abi::of_block(block)?,
+            None => crate::front2::program::head_abi::of_head(symbols.abi?)?,
+        }
+    };
+    Some(own.nounwind || symbols.nounwind)
 }
 
 /// A function row already holds its own attribute. Without that row, use the function's
