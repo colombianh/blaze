@@ -99,6 +99,17 @@ impl Adts for World {
             None => blaze_build::Answer::absent(),
         }
     }
+
+    fn static_item(&self, item: ItemKey) -> blaze_build::Answer<blaze_build::StaticItem, blaze_build::HeadNeed> {
+        match item {
+            ItemKey(0x42) | ItemKey(0x77) => blaze_build::Answer::have(blaze_build::StaticItem {
+                thread_local: item == ItemKey(0x77),
+                mutable: false,
+                extern_weak: false,
+            }),
+            _ => blaze_build::Answer::absent(),
+        }
+    }
 }
 
 /// The `from` table of the module doc, rows in order.
@@ -388,6 +399,21 @@ bb0:
     assert_eq!(b_tls.thread_locals.as_slice(), &[ItemKey(0x77)]);
     let lir_tls = printed(&b_tls);
     assert!(lir_tls.contains("tls_addr"), "{lir_tls}");
+
+    // A static path's ConstKind::StaticAddr must lower to tls_addr (and Built.thread_locals)
+    // when Adts::static_item says the item is #[thread_local], as std's thread::id::ID is.
+    let tls_path_text = "local _0: t3 return
+const c0 = static k77: t3
+bb0:
+  _0 = const c0
+  return
+";
+    let b_tls_path = built(tls_path_text, Panic::Abort).expect("thread-local static path lowers cleanly");
+    assert_eq!(b_tls_path.thread_locals.as_slice(), &[ItemKey(0x77)]);
+    assert!(b_tls_path.statics.is_empty(), "a thread-local static is no static datum ref");
+    let lir_tls_path = printed(&b_tls_path);
+    assert!(lir_tls_path.contains("tls_addr"), "{lir_tls_path}");
+    assert!(!lir_tls_path.contains("data_addr"), "{lir_tls_path}");
 }
 
 fn heap() -> Alloc<'static> {

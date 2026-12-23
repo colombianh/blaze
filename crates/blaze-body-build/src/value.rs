@@ -1137,8 +1137,18 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                 V::One(at)
             }
             ConstKind::StaticAddr(item) => {
-                let r = self.static_ref(item);
-                V::One(self.b.data_addr(r))
+                // A #[thread_local] static is reached by tls_addr and placed in Built.thread_locals
+                // (walk.rs static_addr's old rule; the static path is a StaticAddr constant).
+                let thread_local = (match crate::fact_or_error(self.adts.static_item(item)) { Ok(o) => o, Err(e) => return Err(e) })
+                    .is_some_and(|s| s.thread_local);
+                let v = if thread_local {
+                    let r = self.tls_ref(item);
+                    self.b.tls_addr(r)
+                } else {
+                    let r = self.static_ref(item);
+                    self.b.data_addr(r)
+                };
+                V::One(v)
             }
             ConstKind::Anon(expr) => {
                 let stmt = self.row()?;
