@@ -283,3 +283,195 @@ fn target_intrinsics_build_and_run() {
     let got = run(&files, "src/main.rs", None, NEW, blaze_own::testing::heap().shared()).map_err(|e| format!("{e}"));
     assert_eq!(got, Ok(42), "target intrinsics: {got:?}");
 }
+
+/// A slice element's drop place: resolving `self.bufs[at]` after an overloaded `DerefMut`
+/// must clear the slice's length metadata so `drop_in_place::<T>` receives a thin pointer.
+const SLICE_ELEMENT_DROP_BODY: &str = r#"#![feature(no_core, lang_items, rustc_attrs, unboxed_closures)]
+#![no_core]
+#![no_main]
+#![allow(internal_features)]
+
+#[lang = "pointee_sized"]
+trait PointeeSized {}
+#[lang = "meta_sized"]
+trait MetaSized: PointeeSized {}
+#[lang = "sized"]
+trait Sized: MetaSized {}
+#[lang = "copy"]
+trait Copy {}
+impl Copy for u8 {}
+impl Copy for u32 {}
+impl Copy for i32 {}
+impl Copy for usize {}
+impl Copy for bool {}
+impl Copy for Errno {}
+impl<T: PointeeSized> Copy for *const T {}
+impl<T: PointeeSized> Copy for *mut T {}
+#[lang = "tuple_trait"]
+trait Tuple {}
+#[lang = "fn_once"]
+#[rustc_paren_sugar]
+trait FnOnce<Args: Tuple> {
+    #[lang = "fn_once_output"]
+    type Output;
+    extern "rust-call" fn call_once(self, args: Args) -> Self::Output;
+}
+#[lang = "fn_mut"]
+#[rustc_paren_sugar]
+trait FnMut<Args: Tuple>: FnOnce<Args> {
+    extern "rust-call" fn call_mut(&mut self, args: Args) -> Self::Output;
+}
+#[lang = "fn"]
+#[rustc_paren_sugar]
+trait Fn<Args: Tuple>: FnMut<Args> {
+    extern "rust-call" fn call(&self, args: Args) -> Self::Output;
+}
+#[lang = "drop"]
+trait Drop {
+    fn drop(&mut self);
+}
+#[lang = "drop_in_place"]
+unsafe fn drop_in_place<T: PointeeSized>(_to_drop: *mut T) {}
+
+struct Errno {}
+enum Result { Ok, Err }
+
+struct Layer { n: u32 }
+struct Sys { n: u32 }
+impl Sys {
+    fn denied(&mut self, _b: &[u8], _e: Errno) -> Result {
+        self.n = 1;
+        Result::Ok
+    }
+}
+
+fn c<T>(f: impl FnOnce(&mut Layer) -> T) -> T {
+    let mut l = Layer { n: 0 };
+    f(&mut l)
+}
+
+fn ask(layer: &mut Layer, start: impl FnOnce(&mut Sys) -> Result) -> Result {
+    let _ = layer;
+    let mut s = Sys { n: 0 };
+    start(&mut s)
+}
+
+fn null_mut<T>() -> *mut T { loop {} }
+
+unsafe extern "C" fn dlopen(path: *const u8, _: i32) -> *mut u8 {
+    c(|layer| {
+        let _ = path;
+        let _ = ask(layer, |sys| sys.denied(b"dlopen", Errno {}));
+        null_mut()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn main() -> i32 {
+    let p = dlopen as usize;
+    if p == 0 { 1 } else { 42 }
+}
+"#;
+
+/// `let _ = path;` inside a closure: a bare local initializer of a wildcard let neither moves
+/// nor captures the local; lowering must not try to resolve it as a closure environment place.
+const WILDCARD_LOCAL_LET_BODY: &str = r#"#![feature(no_core, lang_items, rustc_attrs, unboxed_closures)]
+#![no_core]
+#![no_main]
+#![allow(internal_features)]
+
+#[lang = "pointee_sized"]
+trait PointeeSized {}
+#[lang = "meta_sized"]
+trait MetaSized: PointeeSized {}
+#[lang = "sized"]
+trait Sized: MetaSized {}
+#[lang = "copy"]
+trait Copy {}
+impl Copy for u8 {}
+impl Copy for u32 {}
+impl Copy for i32 {}
+impl Copy for usize {}
+impl Copy for bool {}
+impl Copy for Errno {}
+impl<T: PointeeSized> Copy for *const T {}
+impl<T: PointeeSized> Copy for *mut T {}
+#[lang = "tuple_trait"]
+trait Tuple {}
+#[lang = "fn_once"]
+#[rustc_paren_sugar]
+trait FnOnce<Args: Tuple> {
+    #[lang = "fn_once_output"]
+    type Output;
+    extern "rust-call" fn call_once(self, args: Args) -> Self::Output;
+}
+#[lang = "fn_mut"]
+#[rustc_paren_sugar]
+trait FnMut<Args: Tuple>: FnOnce<Args> {
+    extern "rust-call" fn call_mut(&mut self, args: Args) -> Self::Output;
+}
+#[lang = "fn"]
+#[rustc_paren_sugar]
+trait Fn<Args: Tuple>: FnMut<Args> {
+    extern "rust-call" fn call(&self, args: Args) -> Self::Output;
+}
+#[lang = "drop"]
+trait Drop {
+    fn drop(&mut self);
+}
+#[lang = "drop_in_place"]
+unsafe fn drop_in_place<T: PointeeSized>(_to_drop: *mut T) {}
+
+struct Errno {}
+enum Result { Ok, Err }
+
+struct Layer { n: u32 }
+struct Sys { n: u32 }
+impl Sys {
+    fn denied(&mut self, _b: &[u8], _e: Errno) -> Result {
+        self.n = 1;
+        Result::Ok
+    }
+}
+
+fn c<T>(f: impl FnOnce(&mut Layer) -> T) -> T {
+    let mut l = Layer { n: 0 };
+    f(&mut l)
+}
+
+fn ask(layer: &mut Layer, start: impl FnOnce(&mut Sys) -> Result) -> Result {
+    let _ = layer;
+    let mut s = Sys { n: 0 };
+    start(&mut s)
+}
+
+fn null_mut<T>() -> *mut T { loop {} }
+
+unsafe extern "C" fn dlopen(path: *const u8, _: i32) -> *mut u8 {
+    c(|layer| {
+        let _ = path;
+        let _ = ask(layer, |sys| sys.denied(b"dlopen", Errno {}));
+        null_mut()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn main() -> i32 {
+    let p = dlopen as usize;
+    if p == 0 { 1 } else { 42 }
+}
+"#;
+
+#[test]
+fn slice_element_drop_place_builds_and_runs() {
+    let files = [SourceFile { path: "src/main.rs", text: SLICE_ELEMENT_DROP_BODY }];
+    let got = run(&files, "src/main.rs", None, NEW, blaze_own::testing::heap().shared()).map_err(|e| format!("{e}"));
+    assert_eq!(got, Ok(42), "slice element drop place: {got:?}");
+}
+
+#[test]
+fn wildcard_local_let_builds_and_runs() {
+    let files = [SourceFile { path: "src/main.rs", text: WILDCARD_LOCAL_LET_BODY }];
+    let got = run(&files, "src/main.rs", None, NEW, blaze_own::testing::heap().shared()).map_err(|e| format!("{e}"));
+    assert_eq!(got, Ok(42), "wildcard let of a bare local: {got:?}");
+}

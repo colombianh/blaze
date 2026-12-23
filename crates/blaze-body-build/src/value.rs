@@ -800,7 +800,9 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                     let bytes = self.b.binary(Op::Mul, Flags::NONE, idx, by);
                     let base = self.addr(ptr, off);
                     let at_elem = self.b.ptr_add(Flags::NONE, base, bytes);
-                    at = At::Mem { ptr: at_elem, off: 0, lay: elem, meta };
+                    // An element of a slice is sized: the slice's length metadata is not the
+                    // element place's (a drop of `xs[i]` passes a thin `*mut T`).
+                    at = At::Mem { ptr: at_elem, off: 0, lay: elem, meta: None };
                     (g, lay) = (elem_g, elem);
                 }
                 Proj::ConstIndex { offset, from_end, .. } => {

@@ -119,6 +119,19 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
             self.schedule(&out);
             return Ok(());
         };
+        // `let _ = local;` binds nothing and reads nothing: a bare local initializer is inert
+        // (Rust: the local is neither moved nor captured). Skip it rather than resolve a place
+        // that a closure body does not hold.
+        if matches!(self.pat(pat)?, blaze_typeck::Pat::Wild) {
+            let mut e = init;
+            loop {
+                match self.expr(e)? {
+                    Expr::Paren(inner) => e = inner,
+                    Expr::Local(_) => return Ok(()),
+                    _ => break,
+                }
+            }
+        }
         self.open();
         let prev = core::mem::replace(&mut self.extended, Vec::new_in(self.alloc));
         let prev_blocks = core::mem::replace(&mut self.extended_blocks, Vec::new_in(self.alloc));
