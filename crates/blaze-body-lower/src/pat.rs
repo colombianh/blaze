@@ -146,17 +146,19 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
                 let (adt, variant) = self.ctor_of(p)?;
                 let Some(n) = self.facts.field_count(adt, variant)? else { return self.refuse_pat(Construct::UnknownField, p) };
                 let (base, marked) = self.variant_base(adt, variant, place, p)?;
+                let args = self.adt_type_args(ty, adt, p)?;
                 for (i, s) in self.positional(elems, rest, n, p)? {
-                    out.push((i, s, self.field_ty_of(s)?));
+                    out.push((i, s, self.adt_field_ty(&args, adt, variant, i, s, p)?));
                 }
                 Ok((base, marked, out))
             }
             Pat::Struct { fields, .. } => {
                 let (adt, variant) = self.ctor_of(p)?;
                 let (base, marked) = self.variant_base(adt, variant, place, p)?;
+                let args = self.adt_type_args(ty, adt, p)?;
                 for fp in self.field_pats_in(fields, p)? {
                     let Some(i) = self.facts.field(adt, variant, fp.name)? else { return self.refuse_pat(Construct::UnknownField, p) };
-                    out.push((i, fp.pat, self.field_ty_of(fp.pat)?));
+                    out.push((i, fp.pat, self.adt_field_ty(&args, adt, variant, i, fp.pat, p)?));
                 }
                 Ok((base, marked, out))
             }
@@ -179,11 +181,69 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
         }
     }
 
-    /// The type of the ADT field sub-pattern `s` matches. The record has no field types of an
-    /// ADT at its arguments, so this is the sub-pattern's own type: exact unless match
-    /// ergonomics dereferences at that field (said in the crate's report as a gap).
-    fn field_ty_of(&self, s: PatId) -> Result<PTy, LowerError> {
-        self.pat_ty(s)
+    /// The type arguments of ADT instantiation `ty` (peeled to `adt` by the caller).
+    fn adt_type_args(&mut self, ty: PTy, adt: ItemKey, p: PatId) -> Result<Vec<PTy, A>, LowerError> {
+        let (k, l) = match self.node(ty, At::Pat(p))? {
+            PNode::Adt(k, l) if k == adt => (k, l),
+            _ => return self.refuse_pat(Construct::Malformed, p),
+        };
+        let _ = k;
+        let mut args = Vec::new_in(self.alloc);
+        args.extend_from_slice(self.list(l, At::Pat(p))?);
+        Ok(args)
+    }
+
+    /// The declared type of field `field` of variant `variant` of `adt` instantiated with
+    /// `args`, rebuilt from the field lead and the sub-pattern `s`'s recorded (post-peel)
+    /// type `pat_ty(s)`. The record has no ADT field types at its arguments (typeck omits
+    /// `pat_adjustments`); taking `pat_ty(s)` directly loses a reference peeled under match
+    /// ergonomics (e.g. `Some(b'"')` on `Option<&u8>` compared the pointer's low byte to 34).
+    fn adt_field_ty(
+        &mut self,
+        args: &[PTy],
+        adt: ItemKey,
+        variant: u32,
+        field: u32,
+        s: PatId,
+        p: PatId,
+    ) -> Result<PTy, LowerError> {
+        let own = self.pat_ty(s)?;
+        let at = At::Pat(p);
+        let arg = |i: u32, args: &[PTy], l: &Lower<'_, '_, '_, F, A>| -> Result<PTy, LowerError> {
+            usize::try_from(i).ok().and_then(|ix| args.get(ix).copied()).ok_or_else(|| l.error_at(Construct::Malformed, at))
+        };
+        let lead = self.facts.field_lead(adt, variant, field)?;
+        let raw = match lead {
+            Some(FieldLead::Param(i)) => arg(i, args, self)?,
+            Some(FieldLead::Ref { mutbl, param: Some(i) }) => {
+                let inner = arg(i, args, self)?;
+                self.find_ty(PNode::Ref(mutbl, inner), at)?
+            }
+            Some(FieldLead::Ref { mutbl, param: None }) => {
+                if self.pat_peels_reference(s)? {
+                    self.find_ty(PNode::Ref(mutbl, own), at)?
+                } else {
+                    own
+                }
+            }
+            Some(FieldLead::Plain) => own,
+            Some(FieldLead::Unread) | None => match self.facts.field_param(adt, variant, field)? {
+                Some(i) => arg(i, args, self)?,
+                None => own,
+            },
+        };
+        Ok(raw)
+    }
+
+    /// Whether type checking peels references from the expected type before checking pattern
+    /// `s` (rules/pat.rs `step_pat`'s `peel`). Path patterns peel unless their constant has a
+    /// reference type, which `pat_ty(s)` records.
+    fn pat_peels_reference(&self, s: PatId) -> Result<bool, LowerError> {
+        Ok(match self.pat(s)? {
+            Pat::Missing | Pat::Wild | Pat::Bind { .. } | Pat::Ref { .. } | Pat::Or { .. } => false,
+            Pat::Path(_) => !matches!(self.node(self.pat_ty(s)?, At::Pat(s))?, PNode::Ref(..)),
+            _ => true,
+        })
     }
 
     /// The tests of pattern `p` against `place` (of type `ty`) in the open block; a failed test

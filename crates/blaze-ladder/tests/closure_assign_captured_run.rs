@@ -80,6 +80,34 @@ pub extern \"C\" fn main() -> i32 {
     assert_eq!(got, Ok(21), "b is borrowed and dropped once with the tuple, not a second time at the closure's return");
 }
 
+/// A literal pattern under a reference field peeled by match ergonomics tests the referent,
+/// not the pointer's low byte. Before the fix ADT field places used the sub-pattern's recorded
+/// (post-peel) type, so `Some(b'A')` on `Option<&u8>` compared the `&u8` pointer to 65 and
+/// never matched (`homes`/`reality` JSON parser failed on `Some(b'"')`/`Some(b'\\')`).
+#[test]
+fn byte_literal_pattern_through_a_reference_matches_the_referent() {
+    let got = run("
+fn kind(x: Option<&u8>) -> u8 {
+    match x {
+        None => 0,
+        Some(b'A') => 1,
+        Some(b'B') => 2,
+        Some(_) => 3,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    let a = b'A';
+    let b = b'B';
+    let c = b'C';
+    (kind(Some(&a)) * 100 + kind(Some(&b)) * 10 + kind(Some(&c))) as i32
+}
+");
+    println!("BYTE PATTERN UNDER REF: {got:?}");
+    assert_eq!(got, Ok(123));
+}
+
 /// The site's shape: `r` captured by `&mut` in an `FnOnce(&mut u8)` closure handed to a fn
 /// (`init_with_mut`), assigned there. The old value drops at the assignment (1), the new one
 /// at `r`'s scope end (2): `r.v + b` = 30 + 5, plus 10 per drop: 55. With no drop at the
