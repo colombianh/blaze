@@ -1660,3 +1660,124 @@ pub extern \"C-unwind\" fn main() -> i32 {
     );
     assert_eq!(run_whole(text), 3);
 }
+
+/// The body-build constructs the launcher build exposed: an enum constant pattern, a
+/// `&str` constant pattern, a fn-item `as usize` cast, a thin opaque field reborrow,
+/// a niche-encoded enum in a one-field struct (held as a value local), `==` on wide raw
+/// pointers, matches over uninhabited result types, and a binding over string-literal
+/// or-patterns. Each is walked over the records
+/// (built by blaze-body-build), then run.
+#[test]
+fn body_build_constructs_walk_and_run() {
+    let cases: [(&str, &str, &str); 10] = [
+        (
+            "enum const pattern",
+            "enum Errno { Intr, Again, Unlisted(u16) }
+const ETIME: Errno = Errno::Unlisted(62);
+fn test(e: Errno) -> i32 { match e { Errno::Intr => 1, ETIME => 2, _ => 4 } }",
+            "match (test(Errno::Unlisted(62)), test(Errno::Unlisted(61)), test(Errno::Intr)) { (2, 4, 1) => 3, _ => 0 }",
+        ),
+        (
+            "str const pattern",
+            "const TOKEN: &str = \"abc\";
+fn pick(s: &str) -> i32 { match s { TOKEN => 2, _ => 4 } }",
+            "match (pick(\"abc\"), pick(\"abd\"), pick(\"ab\")) { (2, 4, 4) => 3, _ => 0 }",
+        ),
+        (
+            "fn item to usize",
+            "unsafe extern \"C\" fn fa() {}
+fn function(name: &str) -> usize { match name { \"a\" => fa as usize, _ => 0 } }",
+            "match (function(\"a\") != 0, function(\"b\") == 0) { (true, true) => 3, _ => 0 }",
+        ),
+        (
+            "thin opaque reborrow",
+            "struct Wrap<T: ?Sized> { p: &T }
+impl<T: ?Sized> Wrap<T> { fn get(&self) -> &T { self.p } }
+struct Big { a: u64 }",
+            "{ let b = Big { a: 3 }; let w = Wrap { p: &b }; (w.get().a) as i32 }",
+        ),
+        (
+            "niche enum in value local",
+            "enum Opt<'a> { None, Some(&'a str) }
+struct Radix<'a> { workers: Opt<'a> }
+fn run<'a>(r: Radix<'a>) -> i32 { match r.workers { Opt::Some(_) => 3, Opt::None => 0 } }",
+            "{ let r = Radix { workers: Opt::Some(\"x\") }; let n = Radix { workers: Opt::None }; match (run(r), run(n)) { (3, 0) => 3, _ => 0 } }",
+        ),
+        (
+            "wide pointer equality",
+            "fn eq(a: *const str, b: *const str) -> bool { a == b }",
+            "{ let a = \"a\" as *const str; let b = \"a\" as *const str; let c = \"b\" as *const str; match (eq(a, b), eq(a, c)) { (true, false) => 3, _ => 0 } }",
+        ),
+        (
+            "uninhabited single-variant result",
+            "enum Void {}
+enum R<T, E> { Ok(T), Err(E) }
+fn make_err(e: u16) -> R<Void, u16> { R::Err(e) }",
+            "{ let r = make_err(3); match r { R::Err(e) => if e == 3 { 3 } else { 0 } } }",
+        ),
+        (
+            "uninhabited residual match",
+            "enum Void {}
+enum R<T, E> { Ok(T), Err(E) }
+fn f(res: R<Void, Void>) -> i32 { match res { R::Err(_e) => 1, R::Ok(_o) => 2 } }
+fn never_call() -> R<Void, Void> { loop {} }",
+            "{ if never() { let _ = f(never_call()); } 3 }",
+        ),
+        (
+            "binding over string-literal or-pattern",
+            "const P: &str = \"Publish\";
+const Q: &str = \"Positioned\";
+const D: &str = \"Declare\";
+fn decode(name: &str) -> i32 {
+    match name {
+        D => 1,
+        n @ (P | Q) => { let _ = n; 2 }
+        _ => 4,
+    }
+}",
+            "match (decode(\"Declare\"), decode(\"Publish\"), decode(\"Positioned\"), decode(\"x\")) { (1, 2, 2, 4) => 3, _ => 0 }",
+        ),
+        (
+            "never place read",
+            "fn f(x: &!) -> i32 { *x }
+fn call() -> i32 { let x: &! = &loop {}; f(x) }",
+            "{ if never() { let _ = call(); } 3 }",
+        ),
+    ];
+    for (label, items, ret) in cases {
+        let text = program(items, ret);
+        let f = fixture(&text);
+        let counts = try_walk(&f).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let status = run_whole(&text);
+        assert_eq!(status, 3, "{label}: run status");
+        println!("body-build constructs {label}: {counts}; run status {status}");
+    }
+}
+
+/// A binding or-pattern over 70 alternatives (the shape of a large enum tag match):
+/// expands past the old 64-alternative cap, builds, and runs.
+#[test]
+fn binding_or_pattern_beyond_64_alts_walks_and_runs() {
+    let mut items = String::from("enum Big {");
+    for i in 0..70 {
+        if i > 0 {
+            items.push_str(", ");
+        }
+        items.push_str(&format!("V{i}(u32)"));
+    }
+    items.push_str("}\nfn tag(e: Big) -> u32 { match e { ");
+    for i in 0..70 {
+        if i > 0 {
+            items.push_str(" | ");
+        }
+        items.push_str(&format!("Big::V{i}(x)"));
+    }
+    items.push_str(" => x } }");
+    let ret = "match tag(Big::V69(3)) { 3 => 3, _ => 0 }";
+    let text = program(&items, ret);
+    let f = fixture(&text);
+    let counts = try_walk(&f).unwrap_or_else(|e| panic!("70-alt binding or-pattern: {e}"));
+    let status = run_whole(&text);
+    assert_eq!(status, 3, "70-alt binding or-pattern run status");
+    println!("70-alt binding or-pattern: {counts}; run status {status}");
+}

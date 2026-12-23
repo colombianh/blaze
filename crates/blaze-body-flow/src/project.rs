@@ -34,7 +34,7 @@
 //! suspend resume R cancel C                  suspend -> R', cancel C'
 //! return                                     return
 //! unreachable, terminate                     unreachable
-//! asm N(..) ..                               ProjectError::InlineAsm
+//! asm N(..) ..                               inputs read/moved, outputs written, goto|unreachable
 //! a cleanup block (all its rows)             left out: `Projected::left_out`
 //! ```
 //!
@@ -60,9 +60,6 @@ use blaze_flow::{Bound, DropKind, Flow, FlowBuilder, FlowError};
 /// A body row with no flow form, or a body the flow cannot hold: named.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProjectError {
-    /// An `asm!`: its operands' places and borrows have no flow form (blaze-flow-lower refuses
-    /// it too, `Form::InlineAsm`).
-    InlineAsm { stmt: bd::Stmt },
     /// A place through a slice pattern's constant index or subslice: the flow's `Index` overlaps
     /// every index and refuses a move out, where Rust allows a move out of an array's constant
     /// index (blaze-flow-lower refuses these patterns, `Form::SlicePatternBinding`).
@@ -88,7 +85,6 @@ pub enum ProjectError {
 impl fmt::Display for ProjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            ProjectError::InlineAsm { stmt } => write!(f, "{stmt}: an `asm!` has no flow form"),
             ProjectError::SlicePlace { place } => {
                 write!(f, "{place}: a constant index or subslice of a slice pattern has no flow form")
             }
@@ -467,6 +463,21 @@ impl<A: Allocator + Copy> Emit<'_, A> {
         self.body_stmt.push(row.0);
     }
 
+    /// Emits one flow statement of body row `row` that projects to several statements (an
+    /// inline asm): the first is the row's own (subsets attach to its Mid), the rest are extra.
+    fn inline_row(&mut self, row: bd::Stmt, started: &mut bool, emit: impl FnOnce(&mut Self)) {
+        if *started {
+            self.extra(row);
+        } else {
+            self.primary(row);
+        }
+        emit(self);
+        if !*started {
+            self.subsets_at(row);
+            *started = true;
+        }
+    }
+
     /// Passes the subsets before `row`: each must be at a row of a left-out block (the rows
     /// projected took theirs).
     fn skip_subsets(&mut self, row: bd::Stmt) -> Result<(), ProjectError> {
@@ -669,7 +680,62 @@ impl<A: Allocator + Copy> Emit<'_, A> {
                 self.primary(row);
                 self.b.stmt(fl::StmtKind::Unreachable, sp);
             }
-            StmtKind::InlineAsm { .. } => return Err(ProjectError::InlineAsm { stmt: row }),
+            StmtKind::InlineAsm { asm, operands, target, .. } => {
+                let mut started = false;
+                for op in body.ops(operands) {
+                    let (q, moved) = match op {
+                        Operand::Copy(p) => (self.place(p), false),
+                        Operand::Move(p) => (self.place(p), true),
+                        Operand::Const(_) => continue,
+                    };
+                    let k = self.scratch();
+                    let val = if moved { fl::Operand::Move(q) } else { fl::Operand::Copy(q) };
+                    self.inline_row(row, &mut started, |s| {
+                        s.b.assign(k, val, sp);
+                    });
+                }
+                if asm < body.asms() {
+                    let ar = body.asm(asm);
+                    // InOut/InLateOut with no separate input operand reads the output place before
+                    // writing it.
+                    for i in ar.ops.start..ar.ops.end {
+                        let d = body.asm_op(i);
+                        if matches!(d.kind, bd::AsmOpKind::InOut | bd::AsmOpKind::InLateOut)
+                            && d.in_op.is_none()
+                            && let Some(p) = d.out_place
+                        {
+                            let q = self.place(p);
+                            let k = self.scratch();
+                            self.inline_row(row, &mut started, |s| {
+                                s.b.assign(k, fl::Operand::Copy(q), sp);
+                            });
+                        }
+                    }
+                    for i in ar.ops.start..ar.ops.end {
+                        let d = body.asm_op(i);
+                        if let Some(p) = d.out_place {
+                            let q = self.place(p);
+                            self.inline_row(row, &mut started, |s| {
+                                s.b.assign(q, fl::Operand::Const, sp);
+                            });
+                        }
+                    }
+                }
+                match target {
+                    Some(t) => {
+                        let t = self.block(row, t)?;
+                        self.inline_row(row, &mut started, |s| {
+                            s.b.goto(t, sp);
+                        });
+                    }
+                    None => {
+                        self.inline_row(row, &mut started, |s| {
+                            s.b.stmt(fl::StmtKind::Unreachable, sp);
+                        });
+                    }
+                }
+                return Ok(1);
+            }
         }
         self.subsets_at(row);
         Ok(1)

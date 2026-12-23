@@ -181,6 +181,14 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
         let (lo, hi) = self.adjust_rows(e);
         if hi > lo && matches!(self.adjust(lo), Some((AdjustKind::NeverToAny, _))) {
             // A diverging expression: nothing is written; the code after it is not reached.
+            // A never place (e.g. *self of self: &!) is not a value expression: control
+            // cannot reach the read, so the block ends here and the rest goes to a dead block.
+            if self.is_place_expr(e)? {
+                let span = self.span(e);
+                self.b.terminate(StmtKind::Unreachable, span);
+                self.dead_block();
+                return Ok(());
+            }
             let ty = self.expr_ty(e)?;
             let t = self.scratch(e, ty);
             return self.value_into(t, e);
@@ -428,6 +436,9 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
         let span = self.span(e);
         match k {
             AdjustKind::NeverToAny => {
+                let span = self.span(e);
+                self.b.terminate(StmtKind::Unreachable, span);
+                self.dead_block();
                 let u = self.scratch(e, to);
                 Ok(Val::Op(Operand::Move(u), to))
             }
@@ -2049,7 +2060,7 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
             (PNode::Float(_), t) if intish(t) => CastKind::FloatToInt,
             (PNode::Float(_), PNode::Float(_)) => CastKind::FloatToFloat,
             (PNode::Ptr(..), PNode::Ptr(..)) => CastKind::PtrToPtr,
-            (PNode::Ptr(..) | PNode::FnPtr(..), t) if intish(t) => CastKind::ExposeAddr,
+            (PNode::Ptr(..) | PNode::FnPtr(..) | PNode::FnDef(..), t) if intish(t) => CastKind::ExposeAddr,
             (f, PNode::Ptr(..)) if intish(f) => CastKind::FromExposedAddr,
             (PNode::FnPtr(..), PNode::Ptr(..)) => CastKind::FnPtrToPtr,
             (PNode::FnDef(..), PNode::FnPtr(..) | PNode::Ptr(..)) => CastKind::ReifyFnPointer,

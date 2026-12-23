@@ -8,7 +8,7 @@ use blaze_own::Alloc;
 use blaze_body::{Body, verify};
 use blaze_flow::{BorrowFinding, DropKind, MoveFindingKind};
 
-use crate::{ProjectError, Projected, canon, project};
+use crate::{Projected, canon, project};
 
 /// The test's root allocator capability (D102).
 fn heap() -> Alloc<'static> {
@@ -257,20 +257,13 @@ known
     assert_eq!(p.flow_stmt(bd::Stmt(0)), p.flow_stmt(bd::Stmt(1)));
 }
 
-fn refused(text: &str) -> ProjectError {
-    let body = parse(text);
-    let v = verify(&body).unwrap_or_else(|e| panic!("verify refused {e:?}"));
-    match project(v, heap()) {
-        Ok(p) => panic!("projected:\n{}", flow_text(&p)),
-        Err(e) => e,
-    }
-}
-
-/// Prints `s0: an `asm!` has no flow form`.
+/// An asm row with no operands and no target projects to an unreachable flow statement.
 #[test]
-fn asm_is_refused_by_name() {
-    let e = refused("local _0: t0 return\nbb0:\n  asm 0() unwind continue\n");
-    assert_eq!(e, ProjectError::InlineAsm { stmt: bd::Stmt(0) });
+fn asm_projects_without_operands() {
+    let body = parse("local _0: t0 return\nbb0:\n  asm 0() unwind continue\n");
+    let v = verify(&body).unwrap_or_else(|e| panic!("verify refused {e:?}"));
+    let p = project(v, heap()).expect("an asm row projects");
+    assert!(flow_text(&p).contains("unreachable"), "projected:\n{}", flow_text(&p));
 }
 
 /// `ConstIndex` and `Subslice` places project directly to `blaze_flow::Proj::ConstantIndex`

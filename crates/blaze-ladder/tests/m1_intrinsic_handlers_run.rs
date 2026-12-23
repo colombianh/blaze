@@ -12,7 +12,7 @@ const NEW: NewFront<'static> = NewFront {
     overflow: blaze_build::OverflowChecks::Off,
 };
 
-const HEAD: &str = r#"#![feature(no_core, lang_items, intrinsics, rustc_attrs)]
+const HEAD: &str = r#"#![feature(no_core, lang_items, intrinsics, rustc_attrs, repr_simd)]
 #![no_core]
 #![no_main]
 
@@ -186,4 +186,100 @@ fn special_intrinsics_build_and_run() {
         eprintln!("CASE {name} got {got:?}");
         assert_eq!(got, Ok(want), "case {name}: {got:?}");
     }
+}
+
+/// Target intrinsics the launcher build reaches: the aarch64 barrier, NEON table lookups
+/// (tbl1..=tbl4 at v16i8), the pairwise unsigned maximum (vpmaxq_u8), and a scalar narrowing
+/// shift (sqshrn.i32). Each is built by the production body builder and run natively.
+const TARGET_BODY: &str = r#"
+#[repr(simd)]
+struct U8x16([u8; 16]);
+
+impl Copy for U8x16 {}
+impl Copy for i32 {}
+impl Copy for i64 {}
+
+#[lang = "panic_bounds_check"]
+fn panic_bounds_check(_index: usize, _len: usize) -> ! {
+    loop {}
+}
+
+unsafe extern "llvm-intrinsic" {
+    #[link_name = "llvm.aarch64.isb"]
+    fn isb(_: i32);
+    #[link_name = "llvm.aarch64.neon.tbl1.v16i8"]
+    fn tbl1(a: U8x16, b: U8x16) -> U8x16;
+    #[link_name = "llvm.aarch64.neon.tbl2.v16i8"]
+    fn tbl2(a: U8x16, b: U8x16, c: U8x16) -> U8x16;
+    #[link_name = "llvm.aarch64.neon.tbl3.v16i8"]
+    fn tbl3(a: U8x16, b: U8x16, c: U8x16, d: U8x16) -> U8x16;
+    #[link_name = "llvm.aarch64.neon.tbl4.v16i8"]
+    fn tbl4(a: U8x16, b: U8x16, c: U8x16, d: U8x16, e: U8x16) -> U8x16;
+    #[link_name = "llvm.aarch64.neon.umaxp.v16i8"]
+    fn umaxp(a: U8x16, b: U8x16) -> U8x16;
+    #[link_name = "llvm.aarch64.neon.sqshrn.i32"]
+    fn sqshrn(a: i64, n: i32) -> i32;
+}
+
+#[inline(never)]
+fn v(bytes: [u8; 16]) -> U8x16 {
+    U8x16(bytes)
+}
+
+fn check() -> i32 {
+    unsafe {
+    isb(15);
+    let table = v([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]);
+    let idx = v([15, 0, 16, 255, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    let t1 = tbl1(table, idx);
+    if t1.0[0] != 25 || t1.0[1] != 10 || t1.0[2] != 0 || t1.0[3] != 0 || t1.0[4] != 11 || t1.0[15] != 22 {
+        return 11;
+    }
+    let a = v([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    let b = v([2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    let c = v([3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]);
+    let d = v([4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]);
+    let ti = v([0, 15, 16, 31, 32, 47, 48, 63, 64, 255, 0, 0, 0, 0, 0, 0]);
+    let t2 = tbl2(a, b, ti);
+    if t2.0[0] != 1 || t2.0[1] != 1 || t2.0[2] != 2 || t2.0[3] != 2 || t2.0[4] != 0 || t2.0[5] != 0 {
+        return 12;
+    }
+    let t3 = tbl3(a, b, c, ti);
+    if t3.0[0] != 1 || t3.0[2] != 2 || t3.0[4] != 3 || t3.0[6] != 0 || t3.0[8] != 0 {
+        return 13;
+    }
+    let t4 = tbl4(a, b, c, d, ti);
+    if t4.0[0] != 1 || t4.0[2] != 2 || t4.0[4] != 3 || t4.0[6] != 4 || t4.0[8] != 0 || t4.0[9] != 0 {
+        return 14;
+    }
+    let p = v([1, 5, 2, 8, 3, 3, 4, 9, 6, 7, 0, 2, 10, 11, 12, 13]);
+    let q = v([14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
+    let m = umaxp(p, q);
+    if m.0[0] != 5 || m.0[1] != 8 || m.0[2] != 3 || m.0[3] != 9 || m.0[4] != 7 || m.0[5] != 2 || m.0[6] != 11 || m.0[7] != 13
+        || m.0[8] != 15 || m.0[9] != 17 || m.0[10] != 19 || m.0[11] != 21 || m.0[12] != 23 || m.0[13] != 25 || m.0[14] != 27 || m.0[15] != 29
+    {
+        return 15;
+    }
+    if sqshrn(1i64 << 40, 16) != 16777216 {
+        return 16;
+    }
+    if sqshrn(1i64 << 40, 8) != 2147483647 {
+        return 17;
+    }
+    42
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn main() -> i32 {
+    check()
+}
+"#;
+
+#[test]
+fn target_intrinsics_build_and_run() {
+    let text = [HEAD, TARGET_BODY].concat();
+    let files = [SourceFile { path: "src/main.rs", text: &text }];
+    let got = run(&files, "src/main.rs", None, NEW, blaze_own::testing::heap().shared()).map_err(|e| format!("{e}"));
+    assert_eq!(got, Ok(42), "target intrinsics: {got:?}");
 }

@@ -6,6 +6,7 @@ use blaze_own::{String, Vec};
 use core::alloc::Allocator;
 
 use blaze_body::{AssertKind, BinOp, Block as BodyBlock, Callee, CalleeId, Operand, Ops, Place, StmtKind, Unwind};
+use blaze_build::intrinsics::target::neon::IntShape;
 use blaze_build::intrinsics::target::{Target as IntrinsicTarget, float::FloatCall};
 use blaze_build::intrinsics::validity::{Check, permits};
 use blaze_build::intrinsics::{Arg, Call, GenericArg, IntrinsicCx, IntrinsicError, Out, Site, Which, lir};
@@ -734,6 +735,264 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
         }
     }
 
+    /// Lowers a target intrinsic (`Target::Neon`, `Sha3`, `Sha2`, `Crc32`, `Pmull`, or a
+    /// barrier/hint): each vector operand loaded whole as its shape's LIR vector from its
+    /// place, the call's operations applied, the result stored whole into its destination.
+    fn target_intrinsic_core(&mut self, t: IntrinsicTarget, args: Ops, dest: Option<Place>) -> Result<(), BuildError> {
+        if let IntrinsicTarget::Float(fc) = t {
+            return self.float_intrinsic_core(fc, args, dest);
+        }
+        let ops: Vec<Operand, A> = {
+            let mut out = Vec::with_capacity_in(args.len() as usize, self.alloc);
+            out.extend(self.v.ops(args));
+            out
+        };
+        match t {
+            IntrinsicTarget::Neon(call) => {
+                if call.is_scalar() {
+                    return self.neon_scalar_narrow_shift(call, &ops, dest);
+                }
+                let operands = call.operands();
+                let result = match call.vec_shape() {
+                    Some(s) => s,
+                    None => return Err(self.malformed("a non-scalar NEON call without a vector shape")),
+                };
+                let imm_max = call.shift_imm_max();
+                let n = operands.len() + usize::from(imm_max.is_some());
+                if ops.len() != n {
+                    return Err(self.malformed("a NEON call with the wrong number of operands"));
+                }
+                let mut loaded = [Value(0); 6];
+                for (i, (&o, &shape)) in ops.iter().zip(operands).enumerate() {
+                    let (x, g) = self.operand(o)?;
+                    loaded[i] = self.target_vector_operand(x, g, shape)?;
+                }
+                let imm = match imm_max {
+                    None => 0,
+                    Some(max) => {
+                        let (x, _) = self.operand(ops[operands.len()])?;
+                        let v = self.scalar(x)?;
+                        match blaze_build::intrinsics::target::neon::shift_amount(&mut self.b, v, max) {
+                            Ok(n) => n,
+                            Err(_) => return Err(self.malformed("a NEON call with a bad shift amount")),
+                        }
+                    }
+                };
+                let r = match blaze_build::intrinsics::target::neon::build(&mut self.b, call, &loaded[..operands.len()], imm) {
+                    Some(v) => v,
+                    None => return Err(self.malformed("a NEON call built with other than its operand count")),
+                };
+                self.target_vector_result(dest, result, r)
+            }
+            IntrinsicTarget::Sha3(call) => {
+                let shape = call.shape();
+                let vectors = call.vectors();
+                let takes_imm = call.takes_imm();
+                let n = vectors + usize::from(takes_imm);
+                if ops.len() != n {
+                    return Err(self.malformed("a SHA3 call with the wrong number of operands"));
+                }
+                let mut loaded = [Value(0); 3];
+                for i in 0..vectors {
+                    let (x, g) = self.operand(ops[i])?;
+                    loaded[i] = self.target_vector_operand(x, g, shape)?;
+                }
+                let imm = if takes_imm {
+                    let (x, _) = self.operand(ops[vectors])?;
+                    let v = self.scalar(x)?;
+                    match blaze_build::intrinsics::target::sha3::rotate_amount(&mut self.b, v) {
+                        Ok(n) => n,
+                        Err(_) => return Err(self.malformed("a SHA3 call with a bad rotate amount")),
+                    }
+                } else {
+                    0
+                };
+                let r = match blaze_build::intrinsics::target::sha3::build(&mut self.b, call, &loaded[..vectors], imm) {
+                    Some(v) => v,
+                    None => return Err(self.malformed("a SHA3 call built with other than its operand count")),
+                };
+                self.target_vector_result(dest, shape, r)
+            }
+            IntrinsicTarget::Sha2(f) => {
+                let shape = f.shape();
+                let vectors = f.vectors();
+                if ops.len() != vectors {
+                    return Err(self.malformed("a SHA-2 call with the wrong number of operands"));
+                }
+                let mut loaded = [Value(0); 3];
+                for i in 0..vectors {
+                    let (x, g) = self.operand(ops[i])?;
+                    loaded[i] = self.target_vector_operand(x, g, shape)?;
+                }
+                let r = match blaze_build::intrinsics::target::sha2::build(&mut self.b, f, &loaded[..vectors]) {
+                    Some(v) => v,
+                    None => return Err(self.malformed("a SHA-2 call built with other than its operand count")),
+                };
+                self.target_vector_result(dest, shape, r)
+            }
+            IntrinsicTarget::Crc32(f) => {
+                let &[crc_op, data_op] = ops.as_slice() else {
+                    return Err(self.malformed("a CRC32 call with other than two operands"));
+                };
+                let (cx, _) = self.operand(crc_op)?;
+                let (dx, _) = self.operand(data_op)?;
+                let crc = self.scalar(cx)?;
+                let data = self.scalar(dx)?;
+                let want_data = f.data_ty();
+                if self.b.ty(crc) != Ty::I32 || self.b.ty(data) != want_data {
+                    return Err(self.malformed("CRC32 operand types do not match"));
+                }
+                let res = blaze_build::intrinsics::target::crc32::build(&mut self.b, f, crc, data);
+                if let Some(d) = dest {
+                    let lay = self.dest_layout(d)?;
+                    self.write(d, V::One(res), lay)?;
+                }
+                Ok(())
+            }
+            IntrinsicTarget::Pmull(f) => {
+                use blaze_build::intrinsics::target::pmull::PmullFn;
+                let &[lhs_op, rhs_op] = ops.as_slice() else {
+                    return Err(self.malformed("a PMULL call with other than two operands"));
+                };
+                let (lx, lg) = self.operand(lhs_op)?;
+                let (rx, rg) = self.operand(rhs_op)?;
+                let (addr, ralign) = self.target_result_addr(dest, 16)?;
+                match f {
+                    PmullFn::Pmull64 => {
+                        let lhs = self.scalar(lx)?;
+                        let rhs = self.scalar(rx)?;
+                        if self.b.ty(lhs) != Ty::I64 || self.b.ty(rhs) != Ty::I64 {
+                            return Err(self.malformed("pmull64 operand types are not u64"));
+                        }
+                        let (lo, hi) = blaze_build::intrinsics::target::pmull::build_pmull64(&mut self.b, lhs, rhs);
+                        let a8 = ralign.min(8);
+                        self.b.store(Flags::NONE, lo, addr, 0, MemAttrs::aligned(a8));
+                        self.b.store(Flags::NONE, hi, addr, 8, MemAttrs::aligned(a8));
+                    }
+                    PmullFn::PmullV8I16 => {
+                        let ll = self.layout(lg)?;
+                        let rl = self.layout(rg)?;
+                        let (lsize, lalign) = (self.layouts.get(ll).size, self.layouts.get(ll).align);
+                        let (rsize, ralign_in) = (self.layouts.get(rl).size, self.layouts.get(rl).align);
+                        if lsize != 8 || rsize != 8 || self.layouts.get(ll).scalar.is_some() || self.layouts.get(rl).scalar.is_some() {
+                            return Err(self.malformed("pmull.v8i16 operands are not 8-byte vectors"));
+                        }
+                        let (lp, loff) = self.in_memory(lx, ll)?;
+                        let (rp, roff) = self.in_memory(rx, rl)?;
+                        let a2 = ralign.min(2).min(ralign_in).min(lalign);
+                        for lane in 0i32..8 {
+                            let lb = self.b.load(Ty::I8, Flags::NONE, lp, loff + lane, MemAttrs::aligned(1));
+                            let rb = self.b.load(Ty::I8, Flags::NONE, rp, roff + lane, MemAttrs::aligned(1));
+                            let prod = blaze_build::intrinsics::target::pmull::build_pmull8(&mut self.b, lb, rb);
+                            self.b.store(Flags::NONE, prod, addr, lane * 2, MemAttrs::aligned(a2));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => {
+                let &[arg] = ops.as_slice() else {
+                    return Err(self.malformed("a barrier or hint call of other than its one immediate argument"));
+                };
+                let (x, _) = self.operand(arg)?;
+                let imm = self.scalar(x)?;
+                let stmt = self.stmt;
+                blaze_build::intrinsics::target::build(&mut self.b, t, imm)
+                    .map_err(|error| BuildError::Facts { stmt, error })
+            }
+        }
+    }
+
+    /// Loads one vector operand of shape `shape`, checking its layout size.
+    fn target_vector_operand(&mut self, x: V, g: PTy, shape: IntShape) -> Result<Value, BuildError> {
+        let lay = self.layout(g)?;
+        let l = *self.layouts.get(lay);
+        if l.scalar.is_some() || l.pair.is_some() || l.size != shape.bytes() {
+            return Err(self.malformed("a target intrinsic vector operand of the wrong shape"));
+        }
+        let (ptr, off) = self.in_memory(x, lay)?;
+        Ok(self.b.load(shape.ty(), Flags::NONE, ptr, off, MemAttrs::aligned(l.align)))
+    }
+
+    /// The address and log2 alignment of a vector result destination of size `size`.
+    fn target_result_addr(&mut self, dest: Option<Place>, size: u64) -> Result<(Value, u8), BuildError> {
+        let Some(dest) = dest else {
+            return Err(self.malformed("a target intrinsic vector result with no destination"));
+        };
+        let dlay = self.dest_layout(dest)?;
+        let dl = *self.layouts.get(dlay);
+        if dl.scalar.is_some() || dl.pair.is_some() || dl.size != size {
+            return Err(self.malformed("a target intrinsic vector result of the wrong shape"));
+        }
+        let addr = match self.dest_memory(dest)? {
+            Some(a) => a,
+            None => return Err(self.malformed("a target intrinsic vector result not in memory")),
+        };
+        Ok((addr, dl.align))
+    }
+
+    /// Stores a whole-vector result into `dest` after checking its shape's size.
+    fn target_vector_result(&mut self, dest: Option<Place>, shape: IntShape, r: Value) -> Result<(), BuildError> {
+        let (addr, align) = self.target_result_addr(dest, shape.bytes())?;
+        self.b.store(Flags::NONE, r, addr, 0, MemAttrs::aligned(align));
+        Ok(())
+    }
+
+    /// Scalar NEON narrowing shift: `(a: i64|u64, n: i32) -> i32|u32`.
+    fn neon_scalar_narrow_shift(&mut self, call: blaze_build::intrinsics::target::neon::NeonCall, ops: &[Operand], dest: Option<Place>) -> Result<(), BuildError> {
+        let &[val_op, imm_op] = ops else {
+            return Err(self.malformed("a scalar NEON call with other than two operands"));
+        };
+        let (vx, _) = self.operand(val_op)?;
+        let (ix, _) = self.operand(imm_op)?;
+        let val = self.scalar(vx)?;
+        let imm_val = self.scalar(ix)?;
+        if self.b.ty(val) != Ty::I64 {
+            return Err(self.malformed("a scalar NEON operand that is not i64"));
+        }
+        let max = match call.shift_imm_max() {
+            Some(m) => m,
+            None => return Err(self.malformed("a scalar NEON call without a shift bound")),
+        };
+        let shift = match blaze_build::intrinsics::target::neon::shift_amount(&mut self.b, imm_val, max) {
+            Ok(n) => n,
+            Err(_) => return Err(self.malformed("a scalar NEON call with a bad shift amount")),
+        };
+        let res = match blaze_build::intrinsics::target::neon::build(&mut self.b, call, &[val], shift) {
+            Some(v) => v,
+            None => return Err(self.malformed("a scalar NEON call built with other than one operand")),
+        };
+        if self.b.ty(res) != Ty::I32 {
+            return Err(self.malformed("a scalar NEON result that is not i32"));
+        }
+        if let Some(d) = dest {
+            let lay = self.dest_layout(d)?;
+            self.write(d, V::One(res), lay)?;
+        }
+        Ok(())
+    }
+
+    fn target_intrinsic(&mut self, t: IntrinsicTarget, args: Ops, dest: Option<Place>, target: Option<BodyBlock>) -> Result<(), BuildError> {
+        self.target_intrinsic_core(t, args, dest)?;
+        match target {
+            Some(to) => self.goto(to),
+            None => {
+                self.b.unreachable();
+                Ok(())
+            }
+        }
+    }
+
+    fn tail_intrinsic_target(&mut self, t: IntrinsicTarget, args: Ops, dest: Option<Place>) -> Result<(), BuildError> {
+        self.target_intrinsic_core(t, args, dest)?;
+        if dest.is_some() {
+            self.ret()
+        } else {
+            self.b.unreachable();
+            Ok(())
+        }
+    }
+
     /// Checks whether trait method `instance` dispatches through a `dyn Trait` vtable: returns
     /// `Some(slot)` when `Self` (its first generic argument) is `PNode::Dynamic(_)` and the
     /// method has a vtable slot on the object's principal/supertrait tree.
@@ -1073,6 +1332,9 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
                     Some(Intrinsic::Target(IntrinsicTarget::Float(fc))) => {
                         return self.float_intrinsic(fc, args, dest, target);
                     }
+                    Some(Intrinsic::Target(t)) => {
+                        return self.target_intrinsic(t, args, dest, target);
+                    }
                     Some(Intrinsic::Table(which)) => {
                         if which == Which::ConstEvalSelect {
                             return self.const_eval_select_call(fn_args, args, dest, target, unwind);
@@ -1084,9 +1346,6 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
                             return self.validity_check_call(which, check, fn_args, args, dest, target);
                         }
                         return self.table_intrinsic(which, fn_args, args, dest, target);
-                    }
-                    Some(Intrinsic::Target(_)) => {
-                        return Err(self.unsupported("a target-specific non-float intrinsic call"));
                     }
                     None => {}
                 }
@@ -1139,6 +1398,9 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
                 Some(Intrinsic::Target(IntrinsicTarget::Float(fc))) => {
                     return self.float_intrinsic(fc, args, dest, target);
                 }
+                Some(Intrinsic::Target(t)) => {
+                    return self.target_intrinsic(t, args, dest, target);
+                }
                 Some(Intrinsic::Table(which)) => {
                     if which == Which::ConstEvalSelect {
                         return self.const_eval_select_call(fn_args, args, dest, target, unwind);
@@ -1164,7 +1426,7 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
             if idx == 0
                 && let Some(slot) = dyn_slot
             {
-                let [data, vt] = self.wide_values(x)?;
+                let [data, vt] = self.wide_operand(o)?;
                 let off = 8 * (HEADER_WORDS + slot);
                 let off = i32::try_from(off).map_err(|_| self.malformed("a vtable slot past 2^31 bytes"))?;
                 let fn_ptr = self.b.load(Ty::PTR, Flags::NONE, vt, off, MemAttrs::aligned(3));
@@ -1269,11 +1531,11 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
                     Some(Intrinsic::Target(IntrinsicTarget::Float(fc))) => {
                         return self.tail_intrinsic_float(fc, args, if diverges { None } else { Some(ret_place) });
                     }
+                    Some(Intrinsic::Target(t)) => {
+                        return self.tail_intrinsic_target(t, args, if diverges { None } else { Some(ret_place) });
+                    }
                     Some(Intrinsic::Table(which)) => {
                         return self.tail_intrinsic_table(which, fn_args, args, if diverges { None } else { Some(ret_place) });
-                    }
-                    Some(Intrinsic::Target(_)) => {
-                        return Err(self.unsupported("a target-specific non-float intrinsic call"));
                     }
                     None => {}
                 }
@@ -1321,6 +1583,9 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
                 Some(Intrinsic::Target(IntrinsicTarget::Float(fc))) => {
                     return self.tail_intrinsic_float(fc, args, if diverges { None } else { Some(ret_place) });
                 }
+                Some(Intrinsic::Target(t)) => {
+                    return self.tail_intrinsic_target(t, args, if diverges { None } else { Some(ret_place) });
+                }
                 Some(Intrinsic::Table(which)) => {
                     return self.tail_intrinsic_table(which, fn_args, args, if diverges { None } else { Some(ret_place) });
                 }
@@ -1337,7 +1602,7 @@ impl<'a, A: Allocator + Copy> Cx<'a, '_, '_, A> {
             if idx == 0
                 && let Some(slot) = dyn_slot
             {
-                let [data, vt] = self.wide_values(x)?;
+                let [data, vt] = self.wide_operand(o)?;
                 let off = 8 * (HEADER_WORDS + slot);
                 let off = i32::try_from(off).map_err(|_| self.malformed("a vtable slot past 2^31 bytes"))?;
                 let fn_ptr = self.b.load(Ty::PTR, Flags::NONE, vt, off, MemAttrs::aligned(3));

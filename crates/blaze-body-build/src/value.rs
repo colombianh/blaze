@@ -14,7 +14,7 @@ use blaze_build::vtable::{self, HEADER_WORDS, VtableRef};
 use blaze_build::{FnTrait, Instance, ground, reify_shim_instance};
 use blaze_lir::builder::{DataReloc, MemAttrs};
 use blaze_lir::func::{BlockKind, RefId, RefKind, SlotKind};
-use blaze_lir::{Flags, FloatCond, IntCond, Op, Scalar, Ty, Value};
+use blaze_lir::{Block, Flags, FloatCond, IntCond, Op, Scalar, Ty, Value};
 use blaze_typeck::{AdtKind, ExprId, List, PNode, PTy, PTys, UintTy};
 
 use crate::{BuildError, Cx, Held, V};
@@ -523,9 +523,10 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
         if let PNode::Ref(_, pointee) | PNode::OutRef(pointee) = self.node(ty)? {
             match self.node(pointee)? {
                 PNode::Slice(elem) => {
-                    let elem_lay = self.layout(elem)?;
-                    let elem_size = self.layouts.get(elem_lay).size;
-                    self.assume_slice_max_len(meta, elem_size);
+                    if let Ok(elem_lay) = self.layout(elem) {
+                        let elem_size = self.layouts.get(elem_lay).size;
+                        self.assume_slice_max_len(meta, elem_size);
+                    }
                 }
                 PNode::Str => self.assume_slice_max_len(meta, 1),
                 _ => {}
@@ -592,26 +593,30 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
         Ok((ptr, 0))
     }
 
-    /// The address and metadata of a place that is one dereference of a local pointer or
-    /// reference, resolved without laying out the pointee (a `?Sized` or canonicalized opaque
-    /// pointee has no layout). Returns `Ok(None)` for any other place shape.
+    /// The address and metadata of a place whose outermost projection is a dereference of a
+    /// pointer or reference, resolved without laying out the pointee (a `?Sized` or
+    /// canonicalized opaque pointee has no layout). Returns `Ok(None)` for any other place.
     fn single_deref_addr(&mut self, place: Place) -> Result<Option<(Value, Option<Value>)>, BuildError> {
         let row = self.v.place(place);
-        if row.depth != 1 || !matches!(row.proj, Some(Proj::Deref)) {
-            return Ok(None);
-        }
-        let Some(parent) = row.parent else { return Ok(None) };
-        if self.v.place(parent).depth != 0 {
-            return Ok(None);
-        }
-        let i = self.ix(self.v.place(parent).local)?;
-        let g = *self.tys.get(i).ok_or(self.malformed("a local past the frame"))?;
-        let (is_ref, pointee) = match self.node(g)? {
-            PNode::Ref(_, t) | PNode::OutRef(t) => (true, t),
-            PNode::Ptr(_, t) => (false, t),
+        let is_box = match row.proj {
+            Some(Proj::Deref) => false,
+            Some(Proj::DerefBox) => true,
             _ => return Ok(None),
         };
-        let (at, _) = self.resolve(parent)?;
+        let Some(parent) = row.parent else { return Ok(None) };
+        let (at, g) = self.resolve(parent)?;
+        let (is_ref, pointee) = if is_box {
+            let PNode::Adt(_, args) = self.node(g)? else { return Ok(None) };
+            let list = self.subst.ground.view().list(args).map_err(|_| self.malformed("a Box's arguments past the ground table"))?;
+            let Some(&p) = list.first() else { return Ok(None) };
+            (true, p)
+        } else {
+            match self.node(g)? {
+                PNode::Ref(_, t) | PNode::OutRef(t) => (true, t),
+                PNode::Ptr(_, t) => (false, t),
+                _ => return Ok(None),
+            }
+        };
         let from_val = matches!(at, At::Val(_));
         let x = match at {
             At::Val(x) => x,
@@ -687,7 +692,30 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                 Proj::Field { index, ty } => {
                     let fg = self.ground(ty)?;
                     let flay = self.layout(fg)?;
-                    let foff = self.field_off(lay, index)?;
+                    // An uninhabited zero-sized enum row has no field rows: an arm reading a
+                    // field of its absent variant is unreachable but still lowered; place it at
+                    // offset 0 of the empty layout and let the uninhabited field type carry it.
+                    let l = self.layouts.get(lay);
+                    let has = match l.fields {
+                        Fields::Struct { len, .. } => index < len,
+                        Fields::Union { count } => index < count,
+                        Fields::Array { count, .. } => u64::from(index) < count,
+                        Fields::Primitive => false,
+                    };
+                    let absent = if has {
+                        false
+                    } else if l.uninhabited {
+                        true
+                    } else if matches!(l.variants, Variants::Single { .. }) {
+                        match self.node(g)? {
+                            PNode::Adt(k, _) => (match crate::fact_or_error(self.adts.adt(k)) { Ok(o) => o, Err(_) => None })
+                                .is_some_and(|a| a.kind == AdtKind::Enum),
+                            _ => false,
+                        }
+                    } else {
+                        false
+                    };
+                    let foff = if absent { 0 } else { self.field_off(lay, index)? };
                     at = match at {
                         At::Mem { ptr, off, meta, .. } => At::Mem { ptr, off: off + foff, lay: flay, meta },
                         At::Val(x) => At::Val(self.field_of_value(x, lay, foff, flay)?),
@@ -695,14 +723,23 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                     (g, lay) = (fg, flay);
                 }
                 Proj::Downcast(variant) => {
-                    let At::Mem { ptr, off, meta, .. } = at else {
-                        return Err(self.malformed("a downcast of a value local (an enum with a tag is held in memory)"));
-                    };
+                    let single = matches!(self.layouts.get(lay).variants, Variants::Single { .. });
                     let vlay = match self.layouts.get(lay).variants {
                         Variants::Multiple { .. } => self.layouts.variant(lay, variant).ok_or(self.malformed("a variant past its enum"))?,
                         Variants::Single { .. } => lay,
                     };
-                    at = At::Mem { ptr, off, lay: vlay, meta };
+                    at = match at {
+                        At::Mem { ptr, off, meta, .. } => At::Mem { ptr, off, lay: vlay, meta },
+                        At::Val(x) if single => At::Val(x),
+                        At::Val(x) => {
+                            // A niche-encoded enum held as its one scalar or pair: spill it to a
+                            // temporary slot so the variant's fields are read at their offsets.
+                            let slot = self.new_slot(lay, SlotKind::Temp)?;
+                            let ptr = self.b.slot_addr(slot);
+                            self.store_v(ptr, 0, lay, x)?;
+                            At::Mem { ptr, off: 0, lay: vlay, meta: None }
+                        }
+                    };
                     lay = vlay;
                 }
                 Proj::Deref => {
@@ -733,10 +770,11 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                                 }
                                 match self.node(pointee)? {
                                     PNode::Slice(elem) => {
-                                        let elem_lay = self.layout(elem)?;
-                                        let elem_size = self.layouts.get(elem_lay).size;
-                                        self.assume_slice_max_len(m, elem_size);
-                                        slice_len_assumed = true;
+                                        if let Ok(elem_lay) = self.layout(elem) {
+                                            let elem_size = self.layouts.get(elem_lay).size;
+                                            self.assume_slice_max_len(m, elem_size);
+                                            slice_len_assumed = true;
+                                        }
                                     }
                                     PNode::Str => {
                                         self.assume_slice_max_len(m, 1);
@@ -929,6 +967,23 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
             At::Val(x) => Ok(x),
             At::Mem { ptr, off, lay, .. } => self.load_at(ptr, off, lay),
         }
+    }
+
+    /// A wide (two-register) operand: a wide pointer value, or a place of unsized type
+    /// behind a reference or box whose address and metadata are its two words.
+    pub(crate) fn wide_operand(&mut self, o: Operand) -> Result<[Value; 2], BuildError> {
+        if let Operand::Copy(p) | Operand::Move(p) = o {
+            let (at, g) = self.resolve(p)?;
+            if let At::Mem { ptr, off, meta: Some(m), .. } = at
+                && matches!(self.node(g)?, PNode::Dynamic(_) | PNode::Slice(_) | PNode::Str)
+            {
+                return Ok([self.addr(ptr, off), m]);
+            }
+            let x = self.read_at(at)?;
+            return self.wide_values(x);
+        }
+        let (x, _) = self.operand(o)?;
+        self.wide_values(x)
     }
 
     /// Operand `o` and its ground type. A move reads as a copy does: the body's drop
@@ -1350,8 +1405,9 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                         V::One(self.b.iconst(ty, n))
                     }
                     (PNode::Slice(elem), At::Mem { meta: Some(m), .. }) => {
-                        if behind_ref && !slice_len_assumed {
-                            let elem_lay = self.layout(elem)?;
+                        if behind_ref && !slice_len_assumed
+                            && let Ok(elem_lay) = self.layout(elem)
+                        {
                             let elem_size = self.layouts.get(elem_lay).size;
                             self.assume_slice_max_len(m, elem_size);
                         }
@@ -1374,9 +1430,18 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                 let (at, _) = self.resolve(place)?;
                 let (lay, at) = match at {
                     At::Mem { ptr, off, lay, .. } => (lay, Some((ptr, off))),
-                    At::Val(_) => {
+                    At::Val(x) => {
                         let lay = self.resolve_layout(place)?;
-                        (lay, None)
+                        if matches!(self.layouts.get(lay).variants, Variants::Multiple { .. }) {
+                            // A niche-encoded enum held as its one scalar or pair: spill it so the
+                            // layout's one tag decoder reads it from memory.
+                            let slot = self.new_slot(lay, SlotKind::Temp)?;
+                            let ptr = self.b.slot_addr(slot);
+                            self.store_v(ptr, 0, lay, x)?;
+                            (lay, Some((ptr, 0)))
+                        } else {
+                            (lay, None)
+                        }
                     }
                 };
                 V::One(read_discriminant(&mut self.b, &self.layouts, lay, at, rty).ok_or(self.malformed("a discriminant of an enum not in memory"))?)
@@ -1587,10 +1652,301 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
         self.b.binary(Op::And, Flags::NONE, y, mask)
     }
 
+    /// One word of `==` / `!=` on a pair or aggregate value: `true`/`false` as `i8`.
+    fn pair_values(&mut self, x: V) -> Result<(Value, Value), BuildError> {
+        let x = match x {
+            V::Mem { ptr, off, lay } => self.load_at(ptr, off, lay)?,
+            v => v,
+        };
+        match x {
+            V::Two(a, b) => Ok((a, b)),
+            _ => Err(self.malformed("a pair value without both scalar halves")),
+        }
+    }
+
+    /// Structural equality of two values of ground type `g`, as a bool (`i8` 0 or 1): scalars
+    /// and pairs word by word; aggregates field by field, an enum by discriminant and the active
+    /// variant's fields.
+    fn value_eq(&mut self, g: PTy, a: V, b: V) -> Result<Value, BuildError> {
+        let lay = self.layout(g)?;
+        let l = *self.layouts.get(lay);
+        if l.is_zst() {
+            return Ok(self.b.iconst(Ty::I8, 1));
+        }
+        if let Some(s) = l.scalar {
+            let x = self.scalar(a)?;
+            let y = self.scalar(b)?;
+            if matches!(s.prim, Prim::F16 | Prim::F32 | Prim::F64 | Prim::F128) {
+                let c = self.b.fcmp(FloatCond::Oeq, x, y);
+                return Ok(self.widen_bool(c));
+            }
+            let c = self.b.icmp(IntCond::Eq, x, y);
+            return Ok(self.widen_bool(c));
+        }
+        if l.pair.is_some() {
+            let (a0, a1) = self.pair_values(a)?;
+            let (b0, b1) = self.pair_values(b)?;
+            let c0 = self.b.icmp(IntCond::Eq, a0, b0);
+            let c1 = self.b.icmp(IntCond::Eq, a1, b1);
+            let both = self.b.binary(Op::And, Flags::NONE, c0, c1);
+            return Ok(self.widen_bool(both));
+        }
+        let (pa, oa) = self.in_memory(a, lay)?;
+        let (pb, ob) = self.in_memory(b, lay)?;
+        self.aggregate_eq_at(g, lay, pa, oa, pb, ob)
+    }
+
+    /// Equality of two aggregate values at `(pa, oa)` and `(pb, ob)` of ground type `g`.
+    fn aggregate_eq_at(&mut self, g: PTy, lay: LayoutId, pa: Value, oa: i32, pb: Value, ob: i32) -> Result<Value, BuildError> {
+        let node = self.node(g)?;
+        let mut acc: Option<Value> = None;
+        let mut and = |cx: &mut Self, acc: &mut Option<Value>, e: Value| {
+            *acc = Some(match *acc {
+                None => e,
+                Some(c) => cx.b.binary(Op::And, Flags::NONE, c, e),
+            });
+        };
+        match node {
+            PNode::Pat(base, _) => {
+                let va = self.load_at(pa, oa, lay)?;
+                let vb = self.load_at(pb, ob, lay)?;
+                return self.value_eq(base, va, vb);
+            }
+            PNode::Array(elem, _) => {
+                let (stride, count) = match self.layouts.get(lay).fields {
+                    Fields::Array { stride, count, .. } => (stride, count),
+                    _ => return Err(self.malformed("an array whose layout is not its elements")),
+                };
+                let flay = self.layout(elem)?;
+                for i in 0..count {
+                    let off64 = stride.checked_mul(i).ok_or(self.malformed("an array element offset overflow"))?;
+                    let foff = i32::try_from(off64).map_err(|_| self.malformed("an array element past 2 GiB"))?;
+                    let ao = oa.checked_add(foff).ok_or(self.malformed("an array element offset overflow"))?;
+                    let bo = ob.checked_add(foff).ok_or(self.malformed("an array element offset overflow"))?;
+                    let va = self.load_at(pa, ao, flay)?;
+                    let vb = self.load_at(pb, bo, flay)?;
+                    let e = self.value_eq(elem, va, vb)?;
+                    and(self, &mut acc, e);
+                }
+            }
+            PNode::Tuple(list) | PNode::Record(_, list) => {
+                let mut slice: Vec<PTy, A> = Vec::new_in(self.alloc);
+                slice.extend_from_slice(self.subst.ground.view().list(list).map_err(|_| self.malformed("a tuple's fields past the ground table"))?);
+                for (idx, &fty) in slice.iter().enumerate() {
+                    let idx_u32 = u32::try_from(idx).map_err(|_| self.malformed("a field index past u32"))?;
+                    let foff = self.field_off(lay, idx_u32)?;
+                    let ao = oa.checked_add(foff).ok_or(self.malformed("a field offset overflow"))?;
+                    let bo = ob.checked_add(foff).ok_or(self.malformed("a field offset overflow"))?;
+                    let flay = self.layout(fty)?;
+                    let va = self.load_at(pa, ao, flay)?;
+                    let vb = self.load_at(pb, bo, flay)?;
+                    let e = self.value_eq(fty, va, vb)?;
+                    and(self, &mut acc, e);
+                }
+            }
+            PNode::Adt(k, args) => {
+                let Some(adt) = (match crate::fact_or_error(self.adts.adt(k)) { Ok(o) => o, Err(e) => return Err(e) }) else {
+                    return Err(self.malformed("an ADT without its definition during equality"));
+                };
+                if adt.kind == AdtKind::Union {
+                    return Err(self.unsupported("an equality on a union aggregate"));
+                }
+                let variants = self.layouts.get(lay).variants;
+                match variants {
+                    Variants::Single { index } => {
+                        let e = self.eq_variant_at(k, args, index, lay, pa, oa, pb, ob)?;
+                        return Ok(e);
+                    }
+                    Variants::Multiple { count, .. } => {
+                        let da = read_discriminant(&mut self.b, &self.layouts, lay, Some((pa, oa)), Ty::I64)
+                            .ok_or(self.malformed("a discriminant of an enum not in memory"))?;
+                        let db = read_discriminant(&mut self.b, &self.layouts, lay, Some((pb, ob)), Ty::I64)
+                            .ok_or(self.malformed("a discriminant of an enum not in memory"))?;
+                        let ceq = self.b.icmp(IntCond::Eq, da, db);
+                        let eqd = self.widen_bool(ceq);
+                        let dispatch = self.b.create_block(BlockKind::Normal);
+                        let zero_blk = self.b.create_block(BlockKind::Normal);
+                        let join = self.b.create_block(BlockKind::Normal);
+                        let mut vblocks: Vec<Block, A> = Vec::with_capacity_in(count as usize, self.alloc);
+                        for _ in 0..count {
+                            vblocks.push(self.b.create_block(BlockKind::Normal));
+                        }
+                        let no_args: &[Value] = &[];
+                        self.b.switch(eqd, (zero_blk, no_args), &[(1u128, (dispatch, no_args))]);
+                        self.b.begin(dispatch);
+                        let mut arms: Vec<(u128, (Block, &[Value])), A> = Vec::with_capacity_in(count as usize, self.alloc);
+                        for v in 0..count {
+                            let d = self.layouts.discriminant(lay, v).unwrap_or(i128::from(v));
+                            arms.push(((d as u128) & u128::from(u64::MAX), (vblocks[v as usize], no_args)));
+                        }
+                        self.b.switch(da, (zero_blk, no_args), &arms);
+                        for v in 0..count {
+                            self.b.begin(vblocks[v as usize]);
+                            let e = self.eq_variant_at(k, args, v, lay, pa, oa, pb, ob)?;
+                            self.b.jump((join, &[e]));
+                        }
+                        self.b.begin(zero_blk);
+                        let z = self.b.iconst(Ty::I8, 0);
+                        self.b.jump((join, &[z]));
+                        self.b.begin(join);
+                        return Ok(self.b.param(Ty::I8));
+                    }
+                }
+            }
+            _ => return Err(self.unsupported("an equality on an aggregate of an unsupported form")),
+        }
+        Ok(acc.unwrap_or_else(|| self.b.iconst(Ty::I8, 1)))
+    }
+
+    /// Equality of the fields of variant `variant` of ADT `k` (ground arguments `args`).
+    fn eq_variant_at(&mut self, k: blaze_typeck::ItemKey, args: List, variant: u32, lay: LayoutId, pa: Value, oa: i32, pb: Value, ob: i32) -> Result<Value, BuildError> {
+        let Some(adt) = (match crate::fact_or_error(self.adts.adt(k)) { Ok(o) => o, Err(e) => return Err(e) }) else {
+            return Err(self.malformed("an ADT without its definition during equality"));
+        };
+        let Some(v) = adt.variants.get(variant as usize) else {
+            return Err(self.malformed("a variant past its enum"));
+        };
+        let Some(fields) = adt.fields.get(v.fields.range()) else {
+            return Err(self.malformed("an ADT's fields past their column"));
+        };
+        let mut args_s: Vec<PTy, A> = Vec::new_in(self.alloc);
+        args_s.extend_from_slice(self.subst.ground.view().list(args).map_err(|_| self.malformed("an ADT's arguments past the ground table"))?);
+        let vlay = match self.layouts.get(lay).variants {
+            Variants::Multiple { .. } => self.layouts.variant(lay, variant).ok_or(self.malformed("a variant past its enum"))?,
+            Variants::Single { .. } => lay,
+        };
+        let mut acc: Option<Value> = None;
+        for (idx, f) in fields.iter().enumerate() {
+            let idx_u32 = u32::try_from(idx).map_err(|_| self.malformed("a field index past u32"))?;
+            let foff = self.field_off(vlay, idx_u32)?;
+            let ao = oa.checked_add(foff).ok_or(self.malformed("a field offset overflow"))?;
+            let bo = ob.checked_add(foff).ok_or(self.malformed("a field offset overflow"))?;
+            let fty = ground(adt.types, f.ty, &args_s, self.subst.ground, self.subst.scratch, self.adts.facts()).map_err(|e| self.facts(e))?;
+            let flay = self.layout(fty)?;
+            let va = self.load_at(pa, ao, flay)?;
+            let vb = self.load_at(pb, bo, flay)?;
+            let e = self.value_eq(fty, va, vb)?;
+            acc = Some(match acc {
+                None => e,
+                Some(c) => self.b.binary(Op::And, Flags::NONE, c, e),
+            });
+        }
+        Ok(acc.unwrap_or_else(|| self.b.iconst(Ty::I8, 1)))
+    }
+
+    /// A reference to a str constant pattern: the text is compared by length then bytes
+    fn try_const_ref_eq(&mut self, op: BinOp, lhs: Operand, rhs: Operand) -> Result<Option<Value>, BuildError> {
+        let pick = match (lhs, rhs) {
+            (_, Operand::Const(c)) => Some((c, lhs)),
+            (Operand::Const(c), _) => Some((c, rhs)),
+            _ => None,
+        };
+        let Some((c, other)) = pick else { return Ok(None) };
+        let decl = self.v.konst(c);
+        let ConstKind::Item { key, args } = decl.kind else { return Ok(None) };
+        let g = self.ground(decl.ty)?;
+        let PNode::Ref(_, inner) = self.node(g)? else { return Ok(None) };
+        if !matches!(self.node(inner)?, PNode::Str) {
+            return Ok(None);
+        }
+        let raw = self.body_ty_list(args, "a constant's arguments past the body's tables")?;
+        let mut ground_args: Vec<PTy, A> = Vec::with_capacity_in(raw.len(), self.alloc);
+        for &t in raw.iter() {
+            ground_args.push(self.ground(t)?);
+        }
+        let record = (match crate::fact_or_error(self.adts.const_value(key, &ground_args)) { Ok(o) => o, Err(e) => return Err(e) })
+            .ok_or(BuildError::NoConstValue { stmt: self.row()?, item: key })?;
+        record.check().map_err(|_| self.malformed("a const's record that breaks the data form"))?;
+        let root = record.allocs.first().ok_or(self.malformed("a const's record with no allocation"))?;
+        let lay = self.layout(g)?;
+        let l = *self.layouts.get(lay);
+        l.pair.ok_or(self.malformed("a str constant whose layout is not a wide pointer"))?;
+        let len_off = usize::try_from(second(&l)).map_err(|_| self.malformed("a str constant's length offset past usize"))?;
+        let len_bytes = root.bytes.get(len_off..len_off + 8).ok_or(self.malformed("a str constant's bytes shorter than its length"))?;
+        let mut len_u64 = 0u64;
+        for (i, &b) in len_bytes.iter().enumerate() {
+            len_u64 |= u64::from(b) << (8 * i);
+        }
+        let n = usize::try_from(len_u64).map_err(|_| self.malformed("a str constant length past usize"))?;
+        let (x, _) = self.operand(other)?;
+        let (data, len) = self.pair_values(x)?;
+        let (y, _) = self.operand(Operand::Const(c))?;
+        let (cdata, clen) = self.pair_values(y)?;
+        let cmp = self.b.icmp(IntCond::Eq, len, clen);
+        let len_eq = self.widen_bool(cmp);
+        let eq = if n == 0 {
+            len_eq
+        } else {
+            // Only read the text once the lengths agree: a shorter runtime string must not be
+            // read past its end.
+            let bytes_blk = self.b.create_block(BlockKind::Normal);
+            let zero_blk = self.b.create_block(BlockKind::Normal);
+            let join = self.b.create_block(BlockKind::Normal);
+            let no_args: &[Value] = &[];
+            self.b.switch(len_eq, (zero_blk, no_args), &[(1u128, (bytes_blk, no_args))]);
+            self.b.begin(bytes_blk);
+            let mut beq: Option<Value> = None;
+            for i in 0..n {
+                let off = i32::try_from(i).map_err(|_| self.malformed("a str constant past 2 GiB"))?;
+                let a = self.b.load(Ty::I8, Flags::NONE, data, off, MemAttrs::aligned(1));
+                let b = self.b.load(Ty::I8, Flags::NONE, cdata, off, MemAttrs::aligned(1));
+                let cmp = self.b.icmp(IntCond::Eq, a, b);
+                let c = self.widen_bool(cmp);
+                beq = Some(match beq {
+                    None => c,
+                    Some(prev) => self.b.binary(Op::And, Flags::NONE, prev, c),
+                });
+            }
+            let bres = beq.unwrap_or_else(|| self.b.iconst(Ty::I8, 1));
+            self.b.jump((join, &[bres]));
+            self.b.begin(zero_blk);
+            let z = self.b.iconst(Ty::I8, 0);
+            self.b.jump((join, &[z]));
+            self.b.begin(join);
+            self.b.param(Ty::I8)
+        };
+        Ok(Some(if op == BinOp::Ne {
+            let one = self.b.iconst(Ty::I8, 1);
+            self.b.binary(Op::Xor, Flags::NONE, eq, one)
+        } else {
+            eq
+        }))
+    }
+
     /// `lhs op rhs`, wrapping (or IEEE 754 for floats).
     fn binary(&mut self, op: BinOp, lhs: Operand, rhs: Operand) -> Result<Value, BuildError> {
+        if matches!(op, BinOp::Eq | BinOp::Ne)
+            && let Some(v) = self.try_const_ref_eq(op, lhs, rhs)?
+        {
+            return Ok(v);
+        }
         let (a, ga) = self.operand(lhs)?;
         let (b, gb) = self.operand(rhs)?;
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let lay = self.layout(ga)?;
+            let l = *self.layouts.get(lay);
+            if l.scalar.is_none() {
+                if ga != gb {
+                    return Err(self.malformed("a comparison of two types"));
+                }
+                let eq = if l.pair.is_some() {
+                    let (a0, a1) = self.pair_values(a)?;
+                    let (b0, b1) = self.pair_values(b)?;
+                    let c0 = self.b.icmp(IntCond::Eq, a0, b0);
+                    let c1 = self.b.icmp(IntCond::Eq, a1, b1);
+                    let both = self.b.binary(Op::And, Flags::NONE, c0, c1);
+                    self.widen_bool(both)
+                } else {
+                    self.value_eq(ga, a, b)?
+                };
+                return Ok(if op == BinOp::Ne {
+                    let one = self.b.iconst(Ty::I8, 1);
+                    self.b.binary(Op::Xor, Flags::NONE, eq, one)
+                } else {
+                    eq
+                });
+            }
+        }
         let x = self.scalar(a)?;
         let y = self.scalar(b)?;
         if self.is_float(ga)? {
@@ -1757,9 +2113,17 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                 }
             }
             CastKind::ExposeAddr => {
-                let x = self.scalar(a)?;
                 let ty = target(self)?;
-                V::One(self.b.convert(Op::Expose, Flags::NONE, ty, x))
+                if let PNode::FnDef(item, args) = self.node(g)? {
+                    // A fn item cast straight to an integer: its address, then its exposed bits.
+                    let target = self.reify_target(Instance { item, args })?;
+                    let r = self.func_ref(target);
+                    let addr = self.b.func_addr(r);
+                    V::One(self.b.convert(Op::Expose, Flags::NONE, ty, addr))
+                } else {
+                    let x = self.scalar(a)?;
+                    V::One(self.b.convert(Op::Expose, Flags::NONE, ty, x))
+                }
             }
             CastKind::FromExposedAddr => {
                 let x = self.scalar(a)?;
@@ -1925,19 +2289,41 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
         })
     }
 
-    /// Unsizes reference/raw-pointer value `a` of ground type `from_ty` to `to_ty`:
-    /// `&[T; N] -> &[T]`, `&T -> &dyn Tr`, `&dyn Sub -> &dyn Super`, and struct-tail unsizing.
+    /// Unsizes value `a` of ground type `from_ty` to `to_ty`: a bare reference or raw
+    /// pointer (`&[T; N] -> &[T]`, `&T -> &dyn Tr`, `&dyn Sub -> &dyn Super`), or a struct
+    /// holding the pointer last (`Box<T> -> Box<dyn Tr>`, `Pin<Box<T>> -> Pin<Box<dyn Tr>>`).
     fn unsize(&mut self, a: V, from_ty: PTy, to_ty: PTy) -> Result<V, BuildError> {
         if from_ty == to_ty {
             return Ok(a);
+        }
+        match self.node(from_ty)? {
+            PNode::Ref(..) | PNode::OutRef(_) | PNode::Ptr(..) => {}
+            _ => return self.unsize_nested(a, from_ty, to_ty),
         }
         let pointee_of = |cx: &Self, ty: PTy| match cx.node(ty)? {
             PNode::Ref(_, t) | PNode::OutRef(t) | PNode::Ptr(_, t) => Ok(t),
             _ => Err(cx.unsupported("an unsizing of a value that is not a reference or raw pointer")),
         };
-        let mut f = pointee_of(self, from_ty)?;
-        let mut t = pointee_of(self, to_ty)?;
-        // Peel matching struct tails (`S<[T; N]>` -> `S<[T]>`, `S<T>` -> `S<dyn Tr>`).
+        let f = pointee_of(self, from_ty)?;
+        let t = pointee_of(self, to_ty)?;
+        let (f, t) = self.unsize_tails(f, t)?;
+        let (data, old_meta) = match a {
+            V::One(p) => (p, None),
+            V::Two(p, m) => (p, Some(m)),
+            V::Mem { ptr, off, lay } => match self.load_at(ptr, off, lay)? {
+                V::One(p) => (p, None),
+                V::Two(p, m) => (p, Some(m)),
+                _ => return Err(self.malformed("an unsized pointer operand that is not a pointer")),
+            },
+            V::None => return Err(self.malformed("an unsizing of a zero-sized value")),
+        };
+        let meta = self.unsize_meta(f, t, old_meta)?;
+        Ok(V::Two(data, meta))
+    }
+
+    /// Follows matching struct tails of a pointee unsizing (`S<[T; N]> -> S<[T]>`).
+    fn unsize_tails(&mut self, f: PTy, t: PTy) -> Result<(PTy, PTy), BuildError> {
+        let (mut f, mut t) = (f, t);
         for _ in 0..16 {
             if f == t {
                 break;
@@ -1970,17 +2356,12 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
             f = next_f;
             t = next_t;
         }
-        let (data, old_meta) = match a {
-            V::One(p) => (p, None),
-            V::Two(p, m) => (p, Some(m)),
-            V::Mem { ptr, off, lay } => match self.load_at(ptr, off, lay)? {
-                V::One(p) => (p, None),
-                V::Two(p, m) => (p, Some(m)),
-                _ => return Err(self.malformed("an unsized pointer operand that is not a pointer")),
-            },
-            V::None => return Err(self.malformed("an unsizing of a zero-sized value")),
-        };
-        let meta = match (self.node(f)?, self.node(t)?, old_meta) {
+        Ok((f, t))
+    }
+
+    /// The second word of the wide pointer an unsizing makes from pointee `f` to `t`.
+    fn unsize_meta(&mut self, f: PTy, t: PTy, old_meta: Option<Value>) -> Result<Value, BuildError> {
+        Ok(match (self.node(f)?, self.node(t)?, old_meta) {
             (PNode::Array(_, len), PNode::Slice(_), None) => {
                 let n = self.const_bits(len)?;
                 self.b.iconst(Ty::I64, n)
@@ -2011,8 +2392,137 @@ impl<A: Allocator + Copy> Cx<'_, '_, '_, A> {
                 self.vtable_addr(VtableRef { concrete: f, principal, args })
             }
             _ => return Err(self.unsupported("an unsizing coercion of an unsupported shape")),
-        };
-        Ok(V::Two(data, meta))
+        })
+    }
+
+    /// Ground field types of a struct-like ground type (an ADT struct, tuple or record).
+    fn unsize_fields(&mut self, ty: PTy, node: PNode) -> Result<Vec<PTy, A>, BuildError> {
+        let mut out: Vec<PTy, A> = Vec::new_in(self.alloc);
+        match node {
+            PNode::Adt(k, args) => {
+                let Some(adt) = (match crate::fact_or_error(self.adts.adt(k)) { Ok(o) => o, Err(e) => return Err(e) }) else {
+                    return Err(self.malformed("an ADT without its definition during unsizing"));
+                };
+                if adt.kind != AdtKind::Struct || adt.variants.len() != 1 {
+                    return Err(self.unsupported("an unsizing through an enum or a union (only a struct's fields are coerced)"));
+                }
+                let Some(fields) = adt.fields.get(adt.variants[0].fields.range()) else {
+                    return Err(self.malformed("an ADT's fields past their column"));
+                };
+                let mut args_s: Vec<PTy, A> = Vec::new_in(self.alloc);
+                args_s.extend_from_slice(self.subst.ground.view().list(args).map_err(|_| self.malformed("a struct's arguments past the ground table"))?);
+                for f in fields {
+                    let ft = ground(adt.types, f.ty, &args_s, self.subst.ground, self.subst.scratch, self.adts.facts()).map_err(|e| self.facts(e))?;
+                    out.push(ft);
+                }
+            }
+            PNode::Tuple(list) | PNode::Record(_, list) => {
+                let slice = self.subst.ground.view().list(list).map_err(|_| self.malformed("a tuple's fields past the ground table"))?;
+                out.extend_from_slice(slice);
+            }
+            PNode::Union(_) => {
+                return Err(self.unsupported("an unsizing through a union (its fields overlap: no one field is coerced)"));
+            }
+            _ => return Err(self.unsupported("an unsizing of other than a pointer or a struct holding one")),
+        }
+        Ok(out)
+    }
+
+    /// Unsizing through struct wrappers: `Pin<Box<T>> -> Pin<Box<dyn Tr>>`, `Box<T> ->
+    /// Box<dyn Tr>`, a user `Wrap<T: ?Sized>(u32, Box<T>) -> Wrap<dyn Tr>`. Every field whose
+    /// type is the same on both sides is copied to its target offset; exactly one differing
+    /// field holding bytes is stepped into until a reference or raw pointer is reached, whose
+    /// second word the unsizing makes.
+    fn unsize_nested(&mut self, a: V, from_ty: PTy, to_ty: PTy) -> Result<V, BuildError> {
+        let src_lay = self.layout(from_ty)?;
+        let dst_lay = self.layout(to_ty)?;
+        let (src_ptr, src_off) = self.in_memory(a, src_lay)?;
+        let slot = self.new_slot(dst_lay, SlotKind::Temp)?;
+        let dst_ptr = self.b.slot_addr(slot);
+        let mut dst_off = 0i32;
+        let mut s = from_ty;
+        let mut t = to_ty;
+        let mut depth = 0u32;
+        loop {
+            let ns = self.node(s)?;
+            let nt = self.node(t)?;
+            match (ns, nt) {
+                (PNode::Pat(bs, ps), PNode::Pat(bt, pt)) => {
+                    let (a_list, b_list) = (
+                        self.subst.ground.view().list(ps).map_err(|_| self.malformed("a pattern type's ranges past the ground table"))?,
+                        self.subst.ground.view().list(pt).map_err(|_| self.malformed("a pattern type's ranges past the ground table"))?,
+                    );
+                    if a_list != b_list {
+                        return Err(self.unsupported("an unsizing between two pattern types of different patterns"));
+                    }
+                    s = bs;
+                    t = bt;
+                    continue;
+                }
+                (PNode::Ref(..) | PNode::OutRef(_) | PNode::Ptr(..), PNode::Ref(..) | PNode::OutRef(_) | PNode::Ptr(..)) => {
+                    let f = match ns {
+                        PNode::Ref(_, p) | PNode::OutRef(p) | PNode::Ptr(_, p) => p,
+                        _ => unreachable!(),
+                    };
+                    let g = match nt {
+                        PNode::Ref(_, p) | PNode::OutRef(p) | PNode::Ptr(_, p) => p,
+                        _ => unreachable!(),
+                    };
+                    let (pf, pt) = self.unsize_tails(f, g)?;
+                    let sflay = self.layout(s)?;
+                    let tflay = self.layout(t)?;
+                    let (data, old_meta) = match self.load_at(src_ptr, src_off, sflay)? {
+                        V::One(p) => (p, None),
+                        V::Two(p, m) => (p, Some(m)),
+                        _ => return Err(self.malformed("an unsized pointer operand that is not a pointer")),
+                    };
+                    let meta = self.unsize_meta(pf, pt, old_meta)?;
+                    self.store_v(dst_ptr, dst_off, tflay, V::Two(data, meta))?;
+                    return Ok(V::Mem { ptr: dst_ptr, off: 0, lay: dst_lay });
+                }
+                _ => {}
+            }
+            let (fields_s, fields_t) = (self.unsize_fields(s, ns)?, self.unsize_fields(t, nt)?);
+            if fields_s.len() != fields_t.len() {
+                return Err(self.malformed("one struct laid out with two field counts during unsizing"));
+            }
+            if depth >= 16 {
+                return Err(self.unsupported("an unsizing through more nested structs than the build's bound"));
+            }
+            let mut step: Option<(PTy, PTy, i32, i32)> = None;
+            for (idx, (&fs_ty, &ft_ty)) in fields_s.iter().zip(fields_t.iter()).enumerate() {
+                let idx_u32 = u32::try_from(idx).map_err(|_| self.malformed("a struct field index past u32"))?;
+                let slay = self.layout(s)?;
+                let os = self.field_off(slay, idx_u32)?;
+                let tlay = self.layout(t)?;
+                let ot = self.field_off(tlay, idx_u32)?;
+                if fs_ty == ft_ty {
+                    let flay = self.layout(fs_ty)?;
+                    if !self.layouts.get(flay).is_zst() {
+                        let v = self.load_at(src_ptr, src_off + os, flay)?;
+                        self.store_v(dst_ptr, dst_off + ot, flay, v)?;
+                    }
+                    continue;
+                }
+                let s_flay = self.layout(fs_ty)?;
+                let t_flay = self.layout(ft_ty)?;
+                if self.layouts.get(s_flay).is_zst() && self.layouts.get(t_flay).is_zst() {
+                    continue;
+                }
+                if step.is_some() {
+                    return Err(self.unsupported("an unsizing through a struct where more than one field's type differs"));
+                }
+                step = Some((fs_ty, ft_ty, os, ot));
+            }
+            let Some((fs_ty, ft_ty, os, ot)) = step else {
+                return Err(self.unsupported("an unsizing through a struct where no field holding bytes differs"));
+            };
+            src_off += os;
+            dst_off += ot;
+            s = fs_ty;
+            t = ft_ty;
+            depth += 1;
+        }
     }
 
     /// The vtable reference of `table`, deduplicated into `Built::vtables`.

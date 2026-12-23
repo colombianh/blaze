@@ -2863,8 +2863,19 @@ pub(crate) fn map_body_build_error(owner: tc::ItemKey, err: blaze_body_build::Bu
             blaze_build::BuildError::Become { expr: tc::ExprId(0), why }
         }
         blaze_body_build::BuildError::NeedsDrop { error, .. } => match error {
-            blaze_build::drop_facts::NeedsDropError::Ask(e) => e,
-            _ => blaze_build::BuildError::Malformed { what: "needs_drop refused in DropWith body build" },
+            blaze_build::drop_facts::NeedsDropError::Ask(e) | blaze_build::drop_facts::NeedsDropError::Ground(e) => e,
+            blaze_build::drop_facts::NeedsDropError::NoAdt { adt } => blaze_build::BuildError::NoAdt { adt },
+            blaze_build::drop_facts::NeedsDropError::NoClosure { owner, ordinal } => {
+                blaze_build::BuildError::ClosureOwnerUnchecked { owner, ordinal }
+            }
+            blaze_build::drop_facts::NeedsDropError::NotGround { what, .. } => blaze_build::BuildError::Malformed { what },
+            blaze_build::drop_facts::NeedsDropError::ArrayLength { .. } => {
+                blaze_build::BuildError::Malformed { what: "needs_drop: an array length that is not a ground usize" }
+            }
+            blaze_build::drop_facts::NeedsDropError::Malformed { what } => blaze_build::BuildError::Malformed { what },
+            blaze_build::drop_facts::NeedsDropError::TooManyTypes { .. } => {
+                blaze_build::BuildError::UnsupportedSig { what: "needs_drop walked more distinct types than its bound" }
+            }
         },
         blaze_body_build::BuildError::Unsupported { what, .. } => blaze_build::BuildError::Malformed { what },
         blaze_body_build::BuildError::Malformed { what, .. } => blaze_build::BuildError::Malformed { what },

@@ -30,7 +30,7 @@ use crate::{At, BodyFacts, Construct, DiscrInt, FieldLead, Lower, LowerError, MO
 const MOST_PEELS: u32 = 64;
 
 /// Most or-free expansions one binding or-pattern expands to.
-const MOST_OR_ALTS: u32 = 64;
+const MOST_OR_ALTS: u32 = 256;
 
 const EMPTY_LIST: List = List { start: 0, len: 0 };
 
@@ -527,14 +527,23 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
         let scalar = matches!(node, PNode::Int(_) | PNode::Uint(_) | PNode::Bool | PNode::Char | PNode::Float(_));
         // A single-field newtype has one scalar layout (gimli's `DwAt(u16)` constants):
         // compare it as its scalar value (body-build/eval compare one-scalar aggregates by
-        // their bits). Other aggregates use the structural forms not lowered here yet.
+        // their bits). Enums, tuples, records and arrays compare structurally (body-build's
+        // aggregate equality); a reference to str compares its text.
         let newtype = match node {
             PNode::Adt(k, _) if !self.adt_facts(k, At::Pat(p))?.is_enum => {
                 self.facts.field_count(k, 0)? == Some(1)
             }
             _ => false,
         };
-        if !scalar && !newtype {
+        let aggregate = matches!(
+            node,
+            PNode::Adt(..) | PNode::Tuple(_) | PNode::Record(..) | PNode::Array(..)
+        );
+        let str_ref = match node {
+            PNode::Ref(_, inner) => matches!(self.node(inner, At::Pat(p))?, PNode::Str),
+            _ => false,
+        };
+        if !scalar && !newtype && !aggregate && !str_ref {
             return self.refuse_pat(Construct::ValuePattern, p);
         }
         let args = self.ck.pat_const_args_of(p).unwrap_or(EMPTY_LIST);
