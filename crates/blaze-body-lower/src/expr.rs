@@ -407,6 +407,14 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
     }
 
     pub(crate) fn use_val(&mut self, v: Val, e: ExprId) -> Result<Operand, LowerError> {
+        // A foreign `extern_weak` static read as a value: its value is the symbol's address
+        // (null when unresolved), typed as the static itself `Option<fn>` / `*mut T`.
+        if let Val::Place(_, ty) = v
+            && let Some(item) = self.extern_weak_static_path(e)?
+        {
+            let c = self.b.new_const(ConstDecl { kind: ConstKind::StaticAddr(item), ty });
+            return Ok(Operand::Const(c));
+        }
         match v {
             Val::Place(p, ty) => {
                 if self.is_copy(ty, At::Expr(e))? {
@@ -416,6 +424,23 @@ impl<'b, 'v, 'c, F: BodyFacts, A: Allocator + Copy> Lower<'b, 'v, 'c, F, A> {
                 }
             }
             Val::Op(o, _) => Ok(o),
+        }
+    }
+
+    /// The static item `e` names when it is a bare (parenthesized) path to a foreign
+    /// `#[linkage = "extern_weak"]` static.
+    fn extern_weak_static_path(&mut self, mut e: ExprId) -> Result<Option<blaze_typeck::ItemKey>, LowerError> {
+        loop {
+            match self.expr(e)? {
+                Expr::Paren(inner) => e = inner,
+                Expr::Path(_) => {
+                    return Ok(match self.expr_def(e) {
+                        Some(Def::Static(item, _)) if self.facts.static_extern_weak(item) => Some(item),
+                        _ => None,
+                    });
+                }
+                _ => return Ok(None),
+            }
         }
     }
 

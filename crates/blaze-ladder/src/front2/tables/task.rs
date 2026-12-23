@@ -3297,6 +3297,9 @@ impl<P: crate::seam::FrontEnd> blaze_body_lower::Facts for FrontEndKeepFacts<'_,
 }
 
 impl<P: crate::seam::FrontEnd> blaze_body_lower::BodyFacts for FrontEndKeepFacts<'_, P> {
+    fn static_extern_weak(&self, item: blaze_typeck::ItemKey) -> bool {
+        blaze_query::fact_or_none(self.program.static_item(item)).is_some_and(|s| s.extern_weak)
+    }
     fn adt_is_linear(&self, adt: blaze_typeck::ItemKey) -> bool {
        blaze_query::fact_or_none( self.program.adt_is_linear(adt)).is_some()
     }

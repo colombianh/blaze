@@ -475,3 +475,48 @@ fn wildcard_local_let_builds_and_runs() {
     let got = run(&files, "src/main.rs", None, NEW, blaze_own::testing::heap().shared()).map_err(|e| format!("{e}"));
     assert_eq!(got, Ok(42), "wildcard let of a bare local: {got:?}");
 }
+
+/// A foreign `#[linkage = "extern_weak"]` static read as a value yields the symbol's address
+/// (null when absent), never a load through that address: the shape of `std`'s `weak!`
+/// `gettid` wrapper. Here `getpid` resolves to libc's function and is called.
+const EXTERN_WEAK_VALUE_BODY: &str = r#"#![feature(no_core, lang_items, rustc_attrs, linkage)]
+#![no_core]
+#![no_main]
+#![allow(internal_features)]
+
+#[lang = "sized"]
+trait Sized {}
+#[lang = "copy"]
+trait Copy {}
+impl Copy for i32 {}
+impl Copy for bool {}
+impl Copy for usize {}
+
+enum Option<T> {
+    None,
+    Some(T),
+}
+
+unsafe extern "C" {
+    #[linkage = "extern_weak"]
+    static getpid: Option<unsafe extern "C" fn() -> i32>;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn main() -> i32 {
+    let f = unsafe { getpid };
+    if let Option::Some(get_pid) = f {
+        let p = unsafe { get_pid() };
+        if p > 0 { 42 } else { 1 }
+    } else {
+        2
+    }
+}
+"#;
+
+#[test]
+fn extern_weak_static_value_is_symbol_address() {
+    let files = [SourceFile { path: "src/main.rs", text: EXTERN_WEAK_VALUE_BODY }];
+    let got = run(&files, "src/main.rs", None, NEW, blaze_own::testing::heap().shared()).map_err(|e| format!("{e}"));
+    assert_eq!(got, Ok(42), "extern_weak static value: {got:?}");
+}

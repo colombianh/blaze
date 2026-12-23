@@ -556,6 +556,12 @@ pub trait BodyFacts: Facts {
     fn str_lit(&self, _e: ExprId) -> Option<&[u8]> {
         None
     }
+    /// Whether static `item` is a foreign `#[linkage = "extern_weak"]` static: reading it as a
+    /// value yields the symbol's address itself, never a load through that address (the old
+    /// walk's `Expr::Path` rule for `weak!` symbols such as `gettid`).
+    fn static_extern_weak(&self, _item: ItemKey) -> bool {
+        false
+    }
     /// The bits of integer or char literal pattern `p` (a `NegLit` already negated, masked to
     /// the type's width).
     fn int_pat(&self, _p: PatId) -> Option<u128> {
