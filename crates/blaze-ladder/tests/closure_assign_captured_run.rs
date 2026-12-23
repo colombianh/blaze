@@ -51,6 +51,35 @@ fn run(rest: &str) -> Result<u8, String> {
     blaze_ladder::run::run(&files, "src/main.rs", None, NEW, blaze_own::testing::heap().shared()).map_err(|e| format!("{e}").replace('\n', " "))
 }
 
+/// A closure whose parameter pattern matches a borrowed tuple (`|(a, _)|` against
+/// `&(T, T)`) binds only `a`; the ignored field is borrowed, never moved into the closure or
+/// dropped at its return. Regression for the new front typing the argument local as the peeled
+/// tuple `T` instead of the input `&T`, which dropped `b` on every call and freed the
+/// referent's fields twice when the tuple itself dropped (launcher `RunMode::lay`'s
+/// `position_inputs.front().map(|(act, _, _)| *act)`).
+#[test]
+fn a_by_ref_closure_pattern_does_not_drop_the_borrowed_fields() {
+    let got = run("
+fn call_ref<F: FnOnce(&(Counted, Counted)) -> u8>(f: F, t: &(Counted, Counted)) -> u8 {
+    f(t)
+}
+
+#[unsafe(no_mangle)]
+pub extern \"C\" fn main() -> i32 {
+    let mut drops = 0u8;
+    let p = &mut drops as *mut u8;
+    let got;
+    {
+        let t = (Counted { p, v: 1 }, Counted { p, v: 2 });
+        got = call_ref(|(a, _)| a.v, &t);
+    }
+    (got + 10 * drops) as i32
+}
+");
+    println!("BY-REF CLOSURE PATTERN: {got:?}");
+    assert_eq!(got, Ok(21), "b is borrowed and dropped once with the tuple, not a second time at the closure's return");
+}
+
 /// The site's shape: `r` captured by `&mut` in an `FnOnce(&mut u8)` closure handed to a fn
 /// (`init_with_mut`), assigned there. The old value drops at the assignment (1), the new one
 /// at `r`'s scope end (2): `r.v + b` = 30 + 5, plus 10 per drop: 55. With no drop at the

@@ -173,6 +173,14 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
         let Some(&kind) = self.ck.closures.column::<1>().get(row) else {
             return self.refuse(Construct::Malformed, closure);
         };
+        let Some(&sig) = self.ck.closures.column::<2>().get(row) else {
+            return self.refuse(Construct::Malformed, closure);
+        };
+        let mut arg_tys: Vec<PTy, A> = Vec::new_in(self.alloc);
+        match self.node(sig, at)? {
+            PNode::FnPtr(list, _) => arg_tys.extend_from_slice(self.list(list, at)?),
+            _ => return self.refuse(Construct::Malformed, closure),
+        }
         let env_ty = match kind {
             ClosureKind::Fn => self.find_ty(PNode::Ref(Mutbl::Not, cty), at)?,
             ClosureKind::FnMut => self.find_ty(PNode::Ref(Mutbl::Mut, cty), at)?,
@@ -181,12 +189,20 @@ impl<F: BodyFacts, A: Allocator + Copy> Lower<'_, '_, '_, F, A> {
         let env = self.b.new_local(LocalDecl { ty: env_ty, kind: LocalKind::Arg(0), mutbl: Mutbl::Not });
         let env_place = self.b.local_place(env);
         let pats = self.exprs_param_pats(params, closure)?;
+        if arg_tys.len() < pats.len() {
+            return self.refuse(Construct::Malformed, closure);
+        }
         let mut args: Vec<(PatId, blaze_body::Local, Place, PTy), A> = Vec::new_in(self.alloc);
         for (i, &p) in pats.iter().enumerate() {
-            let ty = self.pat_ty(p)?;
+            // The parameter's expected type is the closure's input type (a reference under
+            // match ergonomics); pat_ty(p) is the type after peeling that reference, so it
+            // cannot type the argument local: that would move the borrowed referent's fields
+            // into the closure and drop them at its return.
+            let raw_ty = arg_tys[i];
+            let ty = self.canonical_ty(raw_ty, At::Pat(p))?;
             let local = self.b.new_local(LocalDecl { ty, kind: LocalKind::Arg(1 + i as u32), mutbl: Mutbl::Not });
             let place = self.b.local_place(local);
-            args.push((p, local, place, ty));
+            args.push((p, local, place, raw_ty));
         }
         let base = match kind {
             ClosureKind::FnOnce => env_place,
